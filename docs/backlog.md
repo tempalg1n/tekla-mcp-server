@@ -358,12 +358,11 @@ day #34–#41, and #31 (merged into the release on 2026-10-19). Deferred, most v
 
 ### Found in the v0.9.0 live write test (Tekla 2021, 2026-10-19)
 
-The release-blocking ones were fixed before the release (CHANGELOG `[0.9.0]` Fixed). Left:
+The release-blocking ones were fixed before the release (CHANGELOG `[0.9.0]` Fixed). Fixed in
+`0.9.1`: `tekla_get_active_drawing` empty reply, `tekla_create_drawing` echoing the old name, and
+empty `modelGuid` on created marks. Left:
 
-- `tekla_get_active_drawing` answers an empty text when no drawing is open; say so instead.
-- `tekla_create_drawing` echoes the attribute file's drawing name, not the `name` it stored.
-- `tekla_list_drawing_objects` has no points for `RadiusDimension`, `DetailMark` and `SectionMark`,
-  and a created mark's row has an empty `modelGuid` (the listing resolves it).
+- `tekla_list_drawing_objects` has no points for `RadiusDimension`, `DetailMark` and `SectionMark`.
 - `renameMark` cannot find the mark of a section created through the API (Tekla names it `"1"`);
   `tekla_create_section_view` could name the mark like the view.
 - `tekla_set_udas_by_filter` has no `guidIn`, `udaName` or `useSelection`, unlike `tekla_delete_objects`.

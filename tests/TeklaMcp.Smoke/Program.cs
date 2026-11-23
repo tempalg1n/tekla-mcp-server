@@ -37,7 +37,7 @@ await using (var client = await Connect(new Dictionary<string, string?>
 
     Require(client.ServerInfo.Name == "tekla-mcp",
         "initialize returned unexpected server name: " + client.ServerInfo.Name);
-    Require(client.ServerInfo.Version == "0.9.0",
+    Require(client.ServerInfo.Version == "0.9.1",
         "initialize returned unexpected server version: " + client.ServerInfo.Version);
     Require(!string.IsNullOrWhiteSpace(client.ServerInstructions),
         "initialize returned no server instructions.");
@@ -107,6 +107,33 @@ await using (var client = await Connect(new Dictionary<string, string?>
         new Dictionary<string, object?> { ["code"] = "new Model().CommitChanges();", ["allowMutations"] = true });
     Require(unapprovedText.Contains("requires expectedSha256"),
         "Mutating tekla_run_csharp without expectedSha256 was not rejected: " + unapprovedText);
+
+    // Issue #49 F7: missing GUID must return an explicit JSON object, never an empty response.
+    var missingGuidText = await CallText(client, "tekla_get_object_by_guid",
+        new Dictionary<string, object?> { ["guid"] = "00000000-0000-0000-0000-000000000000" });
+    Require(missingGuidText.Contains("\"found\":false"),
+        "Missing GUID did not return {found:false}: " + missingGuidText);
+
+    // Issue #49 table: tekla_list_assemblies must populate objectsWithWeight.
+    var assembliesText = await CallText(client, "tekla_list_assemblies", null);
+    Require(assembliesText.Contains("\"objectsWithWeight\":") && !assembliesText.Contains("\"objectsWithWeight\":0"),
+        "tekla_list_assemblies reported zero objectsWithWeight: " + assembliesText);
+
+    // Issue #46: List<T>.Insert is not a model mutation; ReferenceModel.RefreshFile is.
+    var bclInsertText = await CallText(client, "tekla_check_csharp",
+        new Dictionary<string, object?>
+        {
+            ["code"] = "var list = new System.Collections.Generic.List<string>{\"a\"}; list.Insert(0, \"b\"); return list.Count;",
+        });
+    Require(bclInsertText.Contains("\"detectedMutatingMembers\":[]"),
+        "List<T>.Insert was falsely flagged as a mutation: " + bclInsertText);
+    var refreshFileText = await CallText(client, "tekla_check_csharp",
+        new Dictionary<string, object?>
+        {
+            ["code"] = "var rm = new Tekla.Structures.Model.ReferenceModel(); return rm.RefreshFile();",
+        });
+    Require(refreshFileText.Contains("RefreshFile"),
+        "ReferenceModel.RefreshFile was not detected as a mutation: " + refreshFileText);
 }
 
 // --- Read-only mode: only readOnlyHint=true tools, writes refused ---------------------------

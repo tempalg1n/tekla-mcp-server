@@ -107,7 +107,7 @@ Where to find things (verify with `ls` — this list is a map, not a contract):
 | part solids | `Geometry/SolidMath.cs` (`SolidMath`, `SolidBuilder`) | `.Solid.cs` | `TeklaSolidService.cs` |
 | curve geometry | `Geometry/CurveMath` | `.CurveGeometry.cs` | `TeklaCurveGeometryService.cs` |
 | file exchange | `FileExchange/*` (`FilePathPolicy`, `ExportRunner`, `UdaImportRunner`, readers/writers) | `.FileExchange.cs` | `TeklaFileExchangeService.cs` |
-| reference models / IFC | `Ifc/IfcPlacementReader` | `MockTeklaModelService.cs` | `TeklaModelService.cs` |
+| reference models / IFC | `Ifc/IfcPlacementReader`, `Ifc/ReferencePlacementTransform` | `MockTeklaModelService.cs` | `TeklaModelService.cs` |
 | schematic + view/drawing capture | `Rendering/*` (`SchematicRenderer`, `ViewProjection`, `RasterCanvas`, `BitmapFont`, `PngEncoder`, `SheetLocator`, `DrawingCapturePlan`) | `.Visual.cs` | `TeklaSchematicService.cs`, `TeklaViewCaptureService.cs`, `TeklaDrawingCaptureService.cs`, `TeklaWindowCapture.cs` (Win32) |
 | drawings | `Models/DrawingInfo.cs`, `Models/DrawingWriteModels.cs` | `MockTeklaModelService.cs` | `TeklaDrawingService.cs`, `TeklaDrawingObjectService.cs`, `TeklaDrawingContentService.cs` |
 | connection lifecycle, assembly loading | `ConnectionErrors`, `ErrorText`, `RemotingChannelNames`, `TeklaBinLayout`, `TeklaAssemblyProbe` | — | `TeklaAssemblyResolver.cs`, `TeklaBackendFactory.cs`, `TeklaRemotingChannel.cs` |
@@ -661,7 +661,10 @@ dedicated tool exists. Rules for maintaining it:
   reflection exception is `x.GetType().Name`/`.FullName` (`IsTypeNameRead`). The mock NEVER executes; only the net48 backend runs scripts. `Executed` and
   `ExecutionAttempted` become true as soon as the live worker starts, including failure/timeout.
   Never throw — report failures and partial-mutation warnings in the DTO.
-- **Safety gates live in `ScriptPolicy`** (syntax-level whitelist/banlist + mutation detection).
+- **Safety gates live in `ScriptPolicy`** (syntax-level whitelist/banlist + mutation detection,
+  refined semantically via Roslyn's `SemanticModel` in `ScriptPolicy.RefineMutations` so safe BCL
+  collection/string calls like `List<T>.Insert` are dropped while Tekla types, delegates,
+  `ICloneable` and unresolved symbols stay fail-closed — issue #46).
   A name belongs in `MutatingMembers` only if a FALSE POSITIVE is unlikely: bare `Split` was
   removed because it only ever fired on `string.Split` while the real target, `Operation.Split`,
   is already caught by the `Operation` token — do not re-add it. The `Operation` token itself has
