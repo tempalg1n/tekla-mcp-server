@@ -137,6 +137,7 @@ public sealed partial class TeklaModelService
                 state.StoppedEarly = true;
                 yield break;
             }
+            if (state.StopIfOutOfTime()) yield break;
             state.ScannedObjects++;
 
             var info = MapBasic(mo);
@@ -307,9 +308,18 @@ public sealed partial class TeklaModelService
                 state.StoppedEarly = true;
                 yield break;
             }
+            if (state.StopIfOutOfTime()) yield break;
             state.ScannedObjects++;
 
             if (!(mo is TSM.ReferenceModelObject reference)) continue;
+
+            // Cheap pre-filter (issue #45): when Tekla's report property already yields a real
+            // IFC* entity keyword (not blank / "Auto" junk) that does not match entityFilter,
+            // skip before paying for full custom-attribute and IFC-file mapping.
+            if (entityFilter.Count > 0 &&
+                TryReadCheapIfcEntity(reference, out var cheapEntity) &&
+                !entityFilter.Contains(cheapEntity!))
+                continue;
 
             ReferenceGeometryInfo info;
             try
@@ -355,6 +365,26 @@ public sealed partial class TeklaModelService
 
         return Drain(model.GetModelObjectSelector()
                           .GetAllObjectsWithType(TSM.ModelObject.ModelObjectEnum.REFERENCE_MODEL_OBJECT));
+    }
+
+    private static bool TryReadCheapIfcEntity(TSM.ReferenceModelObject reference, out string? entity)
+    {
+        entity = null;
+        try
+        {
+            var value = ReadReferenceString(reference, "ENTITY", "IFC_ENTITY", "ENTITY_TYPE");
+            if (!string.IsNullOrWhiteSpace(value) &&
+                value.StartsWith("IFC", StringComparison.OrdinalIgnoreCase))
+            {
+                entity = value.Trim();
+                return true;
+            }
+        }
+        catch
+        {
+            // Fall through to full MapReferenceGeometry.
+        }
+        return false;
     }
 
     private static TSM.ReferenceModel? FindReferenceModel(

@@ -179,11 +179,47 @@ public class FileExchangeWorkflowTests : IDisposable
         var row = new DataRow();
         for (var i = 0; i < 500; i++)
         {
+            if (state.StopIfOutOfTime()) yield break;
             state.ScannedObjects++;
             System.Threading.Thread.Sleep(5);
             row.Clear();
             row.Add("guid", RowValue.Text("g" + i));
             yield return row;
+        }
+    }
+
+    [Fact]
+    public void TimeBudgetStopsScanEvenWhenFilterRejectsEveryObject()
+    {
+        // Issue #45: when entityFilter rejects almost every object, no row is yielded so the
+        // consumer loop alone never runs. StopIfOutOfTime() inside the source must still stop.
+        var path = PathFor("filtered-slow.jsonl");
+        var prototype = new DataRow();
+        prototype.Add("guid", RowValue.Text(null));
+
+        var result = ExportRunner.Run(
+            new FilePathPolicy(new[] { _root }),
+            path, "jsonl", append: false, cursor: null, maxObjects: 500,
+            backendName: "Test", fieldNames: new[] { "guid" }, prototype: prototype,
+            rows: (skip, state) => FilteredOutSlowRows(state),
+            maxSeconds: 0.12);
+
+        Assert.True(result.Truncated);
+        Assert.Equal(0, result.Written);
+        Assert.True(result.ScannedObjects > 0 && result.ScannedObjects < 500,
+            $"expected scan to stop on maxSeconds before 500 objects, got {result.ScannedObjects}");
+        Assert.Equal(result.ScannedObjects.ToString(), result.NextCursor);
+        Assert.Contains("maxSeconds", result.Message);
+    }
+
+    private static IEnumerable<DataRow> FilteredOutSlowRows(ExportScanState state)
+    {
+        for (var i = 0; i < 500; i++)
+        {
+            if (state.StopIfOutOfTime()) yield break;
+            state.ScannedObjects++;
+            System.Threading.Thread.Sleep(5);
+            // Filtered out — never yields a row.
         }
     }
 

@@ -27,7 +27,8 @@ public sealed class ReferenceGeometryInfo
     public double? MaxZ { get; set; }
 
     /// <summary>
-    /// Where the AABB came from: "tekla-faces" (exact, from Open API face polygons) or
+    /// Where the AABB came from: "tekla-faces" (exact, from Open API face polygons),
+    /// "tekla-report-bbox" (Tekla's BOUNDING_BOX_* report properties on the reference object), or
     /// "ifc-placement-estimate" (rectangle spanned by placement + OverallWidth/Height —
     /// correct position/extent in the wall plane, zero thickness). Empty when no AABB.
     /// </summary>
@@ -42,11 +43,27 @@ public sealed class ReferenceGeometryInfo
     /// <summary>"ifc-file" when the placement was parsed from the reference IFC on disk.</summary>
     public string PlacementSource { get; set; } = "";
 
+    /// <summary>Insertion transform of the parent ReferenceModel (Position, Scale, Rotation, Rotation3D axes).</summary>
+    public ReferenceOverlayTransformInfo? OverlayTransform { get; set; }
+
     public List<ReferenceFaceInfo> Faces { get; set; } = new List<ReferenceFaceInfo>();
     public Dictionary<string, string> Attributes { get; set; } =
         new Dictionary<string, string>();
     public bool Truncated { get; set; }
     public string? Message { get; set; }
+}
+
+/// <summary>Parent reference-model insertion transform applied to IFC placements (issue #44).</summary>
+public sealed class ReferenceOverlayTransformInfo
+{
+    public Point3D? Position { get; set; }
+    public double Scale { get; set; } = 1.0;
+    public double RotationDegrees { get; set; }
+    public Point3D? AxisX { get; set; }
+    public Point3D? AxisY { get; set; }
+    public Point3D? AxisZ { get; set; }
+    /// <summary>"rotation3d", "rotation" or "identity".</summary>
+    public string Source { get; set; } = "";
 }
 
 /// <summary>A capped face polygon from a reference object, expressed in global model mm.</summary>

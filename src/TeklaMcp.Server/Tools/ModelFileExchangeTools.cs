@@ -151,10 +151,12 @@ public static class ModelFileExchangeTools
         "returns a handful of objects per call. The response carries counters only.\n" +
         "entityFilter (e.g. 'IFCBEAM,IFCCOLUMN,IFCMEMBER,IFCPLATE') keeps bolts and welds out of " +
         "the file. referenceModelId/referenceModelGuid restrict the scan to one reference model.\n" +
-        "GEOMETRY HONESTY: aabbSource says where each box came from — 'ifc-placement-estimate' " +
+        "GEOMETRY HONESTY: aabbSource says where each box came from — 'tekla-report-bbox' " +
+        "(Tekla's BOUNDING_BOX_* report properties on the reference object), 'ifc-placement-estimate' " +
         "(position and in-plane extent parsed from the IFC file, zero thickness), 'tekla-faces' " +
         "(exact) or 'tekla-faces-truncated' (face budget hit, the box is too SMALL — never treat " +
-        "it as exact). placementSource='ifc-file' means the placement was parsed off disk.\n" +
+        "it as exact). placementSource='ifc-file' means the placement was parsed off disk and " +
+        "transformed with the overlay's Position/Scale/Rotation3D (also exported as overlayCoordSystem).\n" +
         "DANGER — includeFaceAabb: exact AABBs come from an internal, version-sensitive Tekla " +
         "call, and it is OFF by default for a reason. On Tekla 2021 / model 3155 (2026-08-13) " +
         "running it across an IFC overlay pegged a core INSIDE Tekla and left the UI " +

@@ -2138,6 +2138,7 @@ public sealed partial class TeklaModelService : ITeklaModelService
                 info.ReferenceModelTitle =
                     titleProperty?.GetValue(referenceModel, null) as string ??
                     System.IO.Path.GetFileNameWithoutExtension(info.ReferenceModelFile) ?? "";
+                info.OverlayTransform = BuildOverlayTransform(referenceModel).ToDto();
             }
         }
         catch (Exception ex)
@@ -2276,6 +2277,7 @@ public sealed partial class TeklaModelService : ITeklaModelService
             }
         }
         if (info.MinX.HasValue) info.AabbSource = "tekla-faces";
+        else TryFillReportBoundingBox(reference, info);
 
         // Field report: the internal face query fails for IFC overlay objects while the IFC
         // file itself carries correct placements. Parse the file directly — placement origin +
@@ -2331,27 +2333,26 @@ public sealed partial class TeklaModelService : ITeklaModelService
                 return;
             }
 
-            // Insertion transform of the overlay: world = Position + Rz(rot) * (Scale * p).
-            // TODO(windows): verify Rotation semantics and Rotation3D/base-point setups live.
-            var scale = referenceModel.Scale > 0 ? referenceModel.Scale : 1.0;
-            var position = referenceModel.Position;
-            var rotationDegrees = ReadOptionalDouble(referenceModel, "Rotation") ?? 0.0;
+            // Insertion transform of the overlay (issue #44): Tekla UI rotations live in
+            // ReferenceModel.Rotation3D while scalar Rotation stays 0. Core's
+            // ReferencePlacementTransform honors Rotation3D, falls back to Rotation, and warns
+            // whenever the two disagree.
+            var transform = BuildOverlayTransform(referenceModel);
+            info.OverlayTransform = transform.ToDto();
+            if (!string.IsNullOrWhiteSpace(transform.Warning))
+                info.Message = AppendMessage(info.Message, "IFC fallback: " + transform.Warning);
+
+            var scale = transform.Scale;
             var basePoint = ReadOptionalGuid(referenceModel, "BasePointGuid");
             if (basePoint.HasValue && basePoint.Value != Guid.Empty)
                 info.Message = AppendMessage(
                     info.Message,
                     "IFC fallback: reference model uses a base point; placement may be offset.");
 
-            var origin = RotateZ(
-                placement.Origin.X * scale, placement.Origin.Y * scale, placement.Origin.Z * scale,
-                rotationDegrees);
-            info.PlacementOrigin = new Point3D(
-                Math.Round(origin.X + (position?.X ?? 0), 2),
-                Math.Round(origin.Y + (position?.Y ?? 0), 2),
-                Math.Round(origin.Z + (position?.Z ?? 0), 2));
-            info.PlacementXAxis = RotateZ(placement.AxisX.X, placement.AxisX.Y, placement.AxisX.Z, rotationDegrees);
-            info.PlacementYAxis = RotateZ(placement.AxisY.X, placement.AxisY.Y, placement.AxisY.Z, rotationDegrees);
-            info.PlacementZAxis = RotateZ(placement.AxisZ.X, placement.AxisZ.Y, placement.AxisZ.Z, rotationDegrees);
+            info.PlacementOrigin = transform.TransformPoint(placement.Origin);
+            info.PlacementXAxis = transform.TransformDirection(placement.AxisX);
+            info.PlacementYAxis = transform.TransformDirection(placement.AxisY);
+            info.PlacementZAxis = transform.TransformDirection(placement.AxisZ);
             info.PlacementSource = "ifc-file";
 
             // The report-property path can yield junk like "Auto"; the STEP keyword from the
@@ -2522,13 +2523,77 @@ public sealed partial class TeklaModelService : ITeklaModelService
         return found;
     }
 
-    private static Point3D RotateZ(double x, double y, double z, double degrees)
+    private static TeklaMcp.Core.Ifc.ReferencePlacementTransform BuildOverlayTransform(
+        TSM.ReferenceModel referenceModel)
     {
-        if (Math.Abs(degrees) < 1e-9) return new Point3D(x, y, z);
-        var radians = degrees * Math.PI / 180.0;
-        var cos = Math.Cos(radians);
-        var sin = Math.Sin(radians);
-        return new Point3D(x * cos - y * sin, x * sin + y * cos, z);
+        Point3D? pos = null;
+        try
+        {
+            if (referenceModel.Position != null)
+                pos = new Point3D(referenceModel.Position.X, referenceModel.Position.Y, referenceModel.Position.Z);
+        }
+        catch { /* default origin */ }
+
+        double scale = 1.0;
+        try { scale = referenceModel.Scale; } catch { }
+        var rotationDegrees = ReadOptionalDouble(referenceModel, "Rotation") ?? 0.0;
+
+        Point3D? r3x = null, r3y = null, r3z = null;
+        try
+        {
+            // TODO(windows): live-verify ReferenceModel.Rotation3D across rotated 2021-2026 overlays (issue #44).
+            var rot3D = referenceModel.Rotation3D;
+            if (rot3D != null)
+            {
+                if (rot3D.AxisX != null) r3x = new Point3D(rot3D.AxisX.X, rot3D.AxisX.Y, rot3D.AxisX.Z);
+                if (rot3D.AxisY != null) r3y = new Point3D(rot3D.AxisY.X, rot3D.AxisY.Y, rot3D.AxisY.Z);
+                if (rot3D.AxisZ != null) r3z = new Point3D(rot3D.AxisZ.X, rot3D.AxisZ.Y, rot3D.AxisZ.Z);
+            }
+        }
+        catch
+        {
+            // Fall back to scalar Rotation if Rotation3D cannot be read.
+        }
+
+        return TeklaMcp.Core.Ifc.ReferencePlacementTransform.Create(
+            pos, scale, rotationDegrees, r3x, r3y, r3z);
+    }
+
+    private static void TryFillReportBoundingBox(TSM.ReferenceModelObject reference, ReferenceGeometryInfo info)
+    {
+        try
+        {
+            // TODO(windows): live-verify BOUNDING_BOX_* report properties on ReferenceModelObject (issue #44).
+            double minX = 0, minY = 0, minZ = 0, maxX = 0, maxY = 0, maxZ = 0;
+            if (!reference.GetReportProperty("BOUNDING_BOX_MIN_X", ref minX) ||
+                !reference.GetReportProperty("BOUNDING_BOX_MIN_Y", ref minY) ||
+                !reference.GetReportProperty("BOUNDING_BOX_MIN_Z", ref minZ) ||
+                !reference.GetReportProperty("BOUNDING_BOX_MAX_X", ref maxX) ||
+                !reference.GetReportProperty("BOUNDING_BOX_MAX_Y", ref maxY) ||
+                !reference.GetReportProperty("BOUNDING_BOX_MAX_Z", ref maxZ))
+                return;
+
+            if (double.IsNaN(minX) || double.IsNaN(minY) || double.IsNaN(minZ) ||
+                double.IsNaN(maxX) || double.IsNaN(maxY) || double.IsNaN(maxZ) ||
+                double.IsInfinity(minX) || double.IsInfinity(minY) || double.IsInfinity(minZ) ||
+                double.IsInfinity(maxX) || double.IsInfinity(maxY) || double.IsInfinity(maxZ))
+                return;
+
+            if (minX > maxX || minY > maxY || minZ > maxZ) return;
+            if ((maxX - minX) + (maxY - minY) + (maxZ - minZ) <= 1e-6) return;
+
+            info.MinX = Math.Round(minX, 2);
+            info.MinY = Math.Round(minY, 2);
+            info.MinZ = Math.Round(minZ, 2);
+            info.MaxX = Math.Round(maxX, 2);
+            info.MaxY = Math.Round(maxY, 2);
+            info.MaxZ = Math.Round(maxZ, 2);
+            info.AabbSource = "tekla-report-bbox";
+        }
+        catch
+        {
+            // Best-effort: older Tekla versions or empty reference objects fall through to IFC estimate.
+        }
     }
 
     /// <summary>Optional Tekla API members (absent on older versions) are read reflectively.</summary>

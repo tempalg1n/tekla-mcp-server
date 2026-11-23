@@ -14,11 +14,32 @@ public sealed class ExportScanState
     /// <summary>Source objects consumed so far in this call (cursor skip excluded).</summary>
     public long ScannedObjects { get; set; }
 
-    /// <summary>Set by the source when it stopped on the maxObjects cap rather than the end.</summary>
+    /// <summary>Set by the source when it stopped on maxObjects or maxSeconds rather than the end.</summary>
     public bool StoppedEarly { get; set; }
+
+    /// <summary>Set when the scan stopped on the caller's maxSeconds time budget.</summary>
+    public bool TimedOut { get; set; }
 
     /// <summary>Non-fatal note from the scan (e.g. a partially readable object).</summary>
     public string? Message { get; set; }
+
+    internal Func<bool>? TimeBudgetExceeded { get; set; }
+
+    /// <summary>
+    /// True when the caller's <c>maxSeconds</c> budget has been reached. Row sources should call
+    /// this once per scanned object BEFORE filtering so a selective filter cannot overrun the
+    /// budget (issue #45).
+    /// </summary>
+    public bool StopIfOutOfTime()
+    {
+        if (TimeBudgetExceeded != null && TimeBudgetExceeded())
+        {
+            StoppedEarly = true;
+            TimedOut = true;
+            return true;
+        }
+        return false;
+    }
 }
 
 /// <summary>
@@ -86,8 +107,12 @@ public static class ExportRunner
         var writeHeader = normalizedFormat == DataFileWriters.Csv && !(append && existingLength > 0);
 
         var stopwatch = Stopwatch.StartNew();
-        var state = new ExportScanState();
-        var outOfTime = false;
+        var state = new ExportScanState
+        {
+            TimeBudgetExceeded = maxSeconds is double budget && budget > 0
+                ? () => stopwatch.Elapsed.TotalSeconds >= budget
+                : (Func<bool>?)null,
+        };
 
         try
         {
@@ -116,16 +141,11 @@ public static class ExportRunner
                         if (result.Written % FlushEvery == 0) writer.Flush();
 
                         // Time budget: stop BETWEEN objects when the page is running longer than
-                        // the caller allowed. This bounds a page whose per-object cost was
-                        // guessed wrong — it cannot bound a single Open API call that never
-                        // returns, because that never gives control back to this loop.
-                        if (maxSeconds is double budget && budget > 0 &&
-                            stopwatch.Elapsed.TotalSeconds >= budget)
-                        {
-                            state.StoppedEarly = true;
-                            outOfTime = true;
+                        // the caller allowed. Row sources also call StopIfOutOfTime per scanned
+                        // object so filtered-out rows still respect the budget (issue #45). This
+                        // cannot bound a single Open API call that never returns.
+                        if (state.StopIfOutOfTime())
                             break;
-                        }
                     }
                     writer.Flush();
                 }
@@ -156,7 +176,7 @@ public static class ExportRunner
         if (state.StoppedEarly)
         {
             result.NextCursor = (skip + state.ScannedObjects).ToString(CultureInfo.InvariantCulture);
-            var reason = outOfTime
+            var reason = state.TimedOut
                 ? $"the {maxSeconds:0.#} s time budget (maxSeconds)"
                 : "maxObjects";
             result.Message = Aggregation.Append(result.Message,

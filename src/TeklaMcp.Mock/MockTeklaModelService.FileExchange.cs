@@ -103,6 +103,7 @@ public sealed partial class MockTeklaModelService
                 state.StoppedEarly = true;
                 yield break;
             }
+            if (state.StopIfOutOfTime()) yield break;
             state.ScannedObjects++;
 
             if (!MatchesFilters(info, query)) continue;
@@ -191,6 +192,16 @@ public sealed partial class MockTeklaModelService
                 PlacementYAxis = new Point3D(0, 1, 0),
                 PlacementZAxis = new Point3D(0, 0, 1),
                 PlacementSource = "ifc-file",
+                OverlayTransform = new ReferenceOverlayTransformInfo
+                {
+                    Position = new Point3D(0, 0, 0),
+                    Scale = 1.0,
+                    RotationDegrees = 0.0,
+                    AxisX = new Point3D(1, 0, 0),
+                    AxisY = new Point3D(0, 1, 0),
+                    AxisZ = new Point3D(0, 0, 1),
+                    Source = "identity",
+                },
             });
         }
         return rows;
@@ -210,6 +221,7 @@ public sealed partial class MockTeklaModelService
                 state.StoppedEarly = true;
                 yield break;
             }
+            if (state.StopIfOutOfTime()) yield break;
             state.ScannedObjects++;
 
             if (entityFilter.Count > 0 && !entityFilter.Contains(info.Entity)) continue;
