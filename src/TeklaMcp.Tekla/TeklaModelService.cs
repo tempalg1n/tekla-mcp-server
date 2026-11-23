@@ -1831,19 +1831,34 @@ public sealed partial class TeklaModelService : ITeklaModelService
                 GetConnectedModel();
 
             var policy = Scripting.ScriptPolicy.Analyze(code, allowMutations);
-            result.DetectedMutatingMembers.AddRange(policy.MutatingMembers);
-            if (policy.Violations.Count > 0)
+            if (policy.HardViolations.Count > 0)
             {
-                result.PolicyViolations.AddRange(policy.Violations);
+                result.DetectedMutatingMembers.AddRange(policy.MutatingMembers);
+                result.PolicyViolations.AddRange(policy.HardViolations);
+                result.Guidance = "Fix the policy violations and retry.";
+                return result;
+            }
+
+            var references = SelectScriptReferences();
+            result.ReferenceSummary = references.Summary;
+            var script = Scripting.ScriptEngine.Create(
+                code, Scripting.ScriptEngine.BuildReferences(teklaDllPaths: references.Paths));
+
+            // Semantic refinement (issue #46): drops harmless BCL calls like List<T>.Insert
+            // while staying fail-closed on Tekla types and unresolved symbols. Compilation
+            // never executes the script.
+            var mutatingMembers = policy.MutatingMembers.Count > 0
+                ? Scripting.ScriptPolicy.RefineMutations(script.GetCompilation())
+                : policy.MutatingMembers;
+            result.DetectedMutatingMembers.AddRange(mutatingMembers);
+            if (!allowMutations && mutatingMembers.Count > 0)
+            {
+                result.PolicyViolations.Add(Scripting.ScriptPolicy.FormatMutationViolation(mutatingMembers));
                 result.Guidance = "Fix the policy violations and retry.";
                 return result;
             }
 
             result.Stage = "compile";
-            var references = SelectScriptReferences();
-            result.ReferenceSummary = references.Summary;
-            var script = Scripting.ScriptEngine.Create(
-                code, Scripting.ScriptEngine.BuildReferences(teklaDllPaths: references.Paths));
             result.CompilationAttempted = true;
             result.CompileErrors.AddRange(Scripting.ScriptEngine.Compile(script));
             if (result.CompileErrors.Count > 0)

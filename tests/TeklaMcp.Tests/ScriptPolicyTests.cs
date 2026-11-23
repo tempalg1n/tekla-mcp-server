@@ -197,6 +197,7 @@ public class ScriptPolicyTests
     [InlineData("new ModelHandler().Open(\"C:\\\\Models\\\\Other\");", "Open")]
     [InlineData("handler.Close();", "Close")]
     [InlineData("handler.CreateNewSingleUserModel(\"M\", \"C:\\\\Models\");", "CreateNewSingleUserModel")]
+    [InlineData("referenceModel.RefreshFile();", "RefreshFile")]
     public void Detects_drawing_and_model_mutations(string code, string expectedMember)
     {
         var analysis = ScriptPolicy.Analyze(code, allowMutations: false);
@@ -242,5 +243,31 @@ public class ScriptPolicyTests
         var code = string.Concat(Enumerable.Repeat("File.Exists(\"x\");\n", 50));
         var violations = ScriptPolicy.Validate(code, allowMutations: false);
         Assert.Single(violations); // same message reported once
+    }
+
+    [Theory]
+    [InlineData("var guids = new System.Collections.Generic.List<string>{\"a\"}; guids.Insert(0, \"b\"); return guids.Count;")]
+    [InlineData("var s = \"ac\".Insert(1, \"b\"); return s;")]
+    [InlineData("var sb = new System.Text.StringBuilder(\"ac\"); sb.Insert(1, \"b\"); return sb.ToString();")]
+    [InlineData("var arr = new[] { 1, 2 }; System.Array.Resize(ref arr, 4); return arr.Length;")]
+    [InlineData("var src = new[] { 1, 2 }; var dst = new int[2]; src.CopyTo(dst, 0); return dst[0];")]
+    public void Semantic_refinement_drops_harmless_bcl_calls(string code)
+    {
+        var script = ScriptEngine.Create(code, ScriptEngine.BuildReferences());
+        var refined = ScriptPolicy.RefineMutations(script.GetCompilation());
+        Assert.Empty(refined);
+    }
+
+    [Theory]
+    [InlineData("new Beam().Insert();", "Insert")]
+    [InlineData("var list = new System.Collections.Generic.List<string>{\"a\"}; list.Insert(0, \"b\"); new Beam().Insert();", "Insert")]
+    [InlineData("var rm = new ReferenceModel(); rm.RefreshFile();", "RefreshFile")]
+    [InlineData("System.Action Insert = () => { }; Insert();", "Insert")]
+    [InlineData("System.ICloneable c = \"x\"; c.Clone();", "Clone")]
+    public void Semantic_refinement_keeps_tekla_unresolved_delegate_and_icloneable_calls(string code, string expected)
+    {
+        var script = ScriptEngine.Create(code, ScriptEngine.BuildReferences());
+        var refined = ScriptPolicy.RefineMutations(script.GetCompilation());
+        Assert.Contains(expected, refined);
     }
 }

@@ -1899,10 +1899,10 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
         };
 
         var policy = Scripting.ScriptPolicy.Analyze(code, allowMutations);
-        result.DetectedMutatingMembers.AddRange(policy.MutatingMembers);
-        if (policy.Violations.Count > 0)
+        if (policy.HardViolations.Count > 0)
         {
-            result.PolicyViolations.AddRange(policy.Violations);
+            result.DetectedMutatingMembers.AddRange(policy.MutatingMembers);
+            result.PolicyViolations.AddRange(policy.HardViolations);
             result.Guidance = "Fix the policy violations and retry.";
             result.DurationMs = watch.ElapsedMilliseconds;
             return result;
@@ -1910,23 +1910,47 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
 
         // Compile-only validation: possible on any OS when the Tekla DLLs are available
         // (e.g. extracted from the NuGet packages — see tools/TeklaApiDoc/README.md).
-        var compilationSkipped = true;
         var dllDir = Environment.GetEnvironmentVariable("TEKLA_MCP_SCRIPT_REF_DIR");
-        if (!string.IsNullOrWhiteSpace(dllDir) && System.IO.Directory.Exists(dllDir))
+        var hasDllDir = !string.IsNullOrWhiteSpace(dllDir) && System.IO.Directory.Exists(dllDir);
+        Scripting.ScriptReferenceSelection? references = null;
+        Microsoft.CodeAnalysis.Scripting.Script<object>? script = null;
+        if (hasDllDir)
         {
-            compilationSkipped = false;
-            result.Stage = "compile";
-            result.CompilationAttempted = true;
             // Same selection as the live backend, minus loaded assemblies (the mock loads no
             // Tekla): the folder alone decides, and mixed Tekla years are still rejected.
-            var references = Scripting.ScriptReferenceSelector.Select(
+            references = Scripting.ScriptReferenceSelector.Select(
                 loadedAssemblyPaths: null,
-                directoryFiles: System.IO.Directory.GetFiles(dllDir, "Tekla.*.dll")
+                directoryFiles: System.IO.Directory.GetFiles(dllDir!, "Tekla.*.dll")
                     .OrderBy(path => path, StringComparer.OrdinalIgnoreCase),
                 expectedTeklaMajor: null);
             result.ReferenceSummary = references.Summary;
-            var script = Scripting.ScriptEngine.Create(
+            script = Scripting.ScriptEngine.Create(
                 code, Scripting.ScriptEngine.BuildReferences(teklaDllPaths: references.Paths));
+        }
+        else if (policy.MutatingMembers.Count > 0)
+        {
+            // Even without Tekla DLLs, Roslyn's BCL references let us drop safe BCL false
+            // positives like List<T>.Insert while staying fail-closed on unresolved Tekla calls.
+            script = Scripting.ScriptEngine.Create(code, Scripting.ScriptEngine.BuildReferences());
+        }
+
+        var mutatingMembers = policy.MutatingMembers.Count > 0 && script != null
+            ? Scripting.ScriptPolicy.RefineMutations(script.GetCompilation())
+            : policy.MutatingMembers;
+        result.DetectedMutatingMembers.AddRange(mutatingMembers);
+        if (!allowMutations && mutatingMembers.Count > 0)
+        {
+            result.PolicyViolations.Add(Scripting.ScriptPolicy.FormatMutationViolation(mutatingMembers));
+            result.Guidance = "Fix the policy violations and retry.";
+            result.DurationMs = watch.ElapsedMilliseconds;
+            return result;
+        }
+
+        var compilationSkipped = !hasDllDir;
+        if (hasDllDir && script != null && references != null)
+        {
+            result.Stage = "compile";
+            result.CompilationAttempted = true;
             result.CompileErrors.AddRange(Scripting.ScriptEngine.Compile(script));
             if (result.CompileErrors.Count > 0)
             {
