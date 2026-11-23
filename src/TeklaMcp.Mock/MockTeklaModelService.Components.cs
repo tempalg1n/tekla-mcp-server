@@ -49,13 +49,17 @@ public sealed partial class MockTeklaModelService
             {
                 Guid = apply ? Guid.NewGuid().ToString() : "(preview)",
                 Id = apply ? _nextId++ : 0,
-                Type = "Component",
+                Type = kind == "detail" ? "Detail" : "Component",
                 Name = spec.Name ?? "",
-                Number = kind == "system" ? spec.Number ?? 0 : kind == "custom" ? MockCustomNumber : MockPluginNumber,
+                Number = kind == "system" ? spec.Number ?? 0
+                    : kind == "detail" ? (spec.Number is int dn && dn > 0 ? dn : MockCustomNumber)
+                    : kind == "custom" ? MockCustomNumber
+                    : MockPluginNumber,
                 PrimaryGuid = objects.FirstOrDefault() ?? "",
                 SecondaryGuids = objects.Skip(1).ToList(),
                 Status = apply ? "OK" : "",
                 ChildCount = apply ? 0 : (int?)null,
+                ChildTypes = apply ? new List<string>() : null,
             };
             if (result.ComponentPreview.Count < 20) result.ComponentPreview.Add(component);
             if (!apply) continue;

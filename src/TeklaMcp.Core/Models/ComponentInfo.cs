@@ -22,6 +22,9 @@ public sealed class ComponentInfo
     /// </summary>
     public int? ChildCount { get; set; }
 
-    /// <summary>Distinct child object types (capped), e.g. "Beam", "ContourPlate", "BoltArray".</summary>
-    public List<string> ChildTypes { get; set; } = new List<string>();
+    /// <summary>
+    /// Distinct child object types (capped), e.g. "Beam", "ContourPlate", "BoltArray".
+    /// Null when children were not read (previews), rather than an empty list that looks like zero children.
+    /// </summary>
+    public List<string>? ChildTypes { get; set; }
 }

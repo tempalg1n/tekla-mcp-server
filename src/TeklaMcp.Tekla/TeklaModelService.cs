@@ -771,8 +771,8 @@ public sealed partial class TeklaModelService : ITeklaModelService
 
             // Reading all UDAs of one object is a single expensive remoting call (~100+ ms on
             // live models), so the scan is strictly sample-bounded. When the scan covers the
-            // whole model, split the budget across part types — plain enumeration order is
-            // clustered by type, and a sequential sample would see only beams.
+            // whole model, sample round-robin across part types so empty buckets never waste
+            // budget (issue #49) while non-empty types stay evenly represented.
             var chunked = !query.UseSelection && string.IsNullOrWhiteSpace(query.Type) && partsOnly;
             var sources = chunked
                 ? PartTypeEnums.Select(t => (IEnumerable<TSM.ModelObject>)Drain(
@@ -782,47 +782,44 @@ public sealed partial class TeklaModelService : ITeklaModelService
                       EnumerateSource(model, query, partsFallback: partsOnly),
                   };
 
-            for (var i = 0; i < sources.Count; i++)
-            {
-                // Equal share of the remaining budget per remaining source; leftovers roll over.
-                var budget = (sampleSize - result.SampledObjects) / (sources.Count - i);
-                if (budget <= 0) budget = sampleSize - result.SampledObjects;
-                if (budget <= 0) { result.Truncated = true; break; }
-
-                var taken = 0;
-                foreach (var mo in sources[i])
+            var sampled = Aggregation.SampleRoundRobin(
+                sources,
+                sampleSize,
+                mo =>
                 {
-                    if (taken >= budget) { result.Truncated = true; break; }
                     var info = MapBasic(mo);
-                    if (info is null || !Matches(info, query) || !MatchesUda(mo, query)) continue;
-                    taken++;
-                    result.SampledObjects++;
+                    return info != null && Matches(info, query) && MatchesUda(mo, query);
+                },
+                out var truncated);
+            result.Truncated = truncated;
+            result.SampledObjects = sampled.Count;
 
-                    var udas = new Hashtable();
-                    try
-                    {
-                        mo.GetAllUserProperties(ref udas);
-                    }
-                    catch
-                    {
-                        readFailures++;
-                        continue;
-                    }
+            foreach (var mo in sampled)
+            {
+                var udas = new Hashtable();
+                try
+                {
+                    mo.GetAllUserProperties(ref udas);
+                }
+                catch
+                {
+                    readFailures++;
+                    continue;
+                }
 
-                    foreach (DictionaryEntry entry in udas)
-                    {
-                        var name = entry.Key?.ToString() ?? "";
-                        if (string.IsNullOrWhiteSpace(name)) continue;
-                        var value = FormatUdaValue(entry.Value);
-                        if (value.Length == 0) continue; // empty string = unset field
+                foreach (DictionaryEntry entry in udas)
+                {
+                    var name = entry.Key?.ToString() ?? "";
+                    if (string.IsNullOrWhiteSpace(name)) continue;
+                    var value = FormatUdaValue(entry.Value);
+                    if (value.Length == 0) continue; // empty string = unset field
 
-                        if (!valueCounts.TryGetValue(name, out var counts))
-                        {
-                            counts = new Dictionary<string, int>(StringComparer.Ordinal);
-                            valueCounts[name] = counts;
-                        }
-                        counts[value] = counts.TryGetValue(value, out var c) ? c + 1 : 1;
+                    if (!valueCounts.TryGetValue(name, out var counts))
+                    {
+                        counts = new Dictionary<string, int>(StringComparer.Ordinal);
+                        valueCounts[name] = counts;
                     }
+                    counts[value] = counts.TryGetValue(value, out var c) ? c + 1 : 1;
                 }
             }
 
@@ -1226,10 +1223,21 @@ public sealed partial class TeklaModelService : ITeklaModelService
                     result.PlannedCount++;
                     var moPrev = TrySelectObjectByGuid(model, mod.Guid);
                     if (moPrev is null) { result.Errors.Add("Not found: " + mod.Guid); continue; }
+                    PartPosition? matchedPos = null;
+                    if (!string.IsNullOrWhiteSpace(mod.MatchPositionGuid))
+                    {
+                        var sourcePart = TrySelectObjectByGuid(model, mod.MatchPositionGuid!) as TSM.Part;
+                        if (sourcePart == null)
+                        {
+                            result.Errors.Add("Position source part not found: " + mod.MatchPositionGuid);
+                            continue;
+                        }
+                        matchedPos = Map(sourcePart)?.Position;
+                    }
                     found++;
                     if (result.Preview.Count >= 20) continue;
                     var info = Map(moPrev);
-                    if (info != null) result.Preview.Add(info);
+                    if (info != null) result.Preview.Add(PartWriteCheck.ApplyPreview(info, mod, matchedPos));
                 }
                 SetPreviewCoverage(result, found);
                 return Stamp(result, progress);
@@ -1417,7 +1425,7 @@ public sealed partial class TeklaModelService : ITeklaModelService
             while (components.MoveNext())
             {
                 if (components.Current is TSM.BaseComponent component)
-                    result.Add(MapComponent(component));
+                    result.Add(MapComponent(component, includeChildren: true));
             }
         }
         catch
@@ -1653,7 +1661,7 @@ public sealed partial class TeklaModelService : ITeklaModelService
                 foreach (var guid in writtenGuids)
                 {
                     if (TrySelectObjectByGuid(model, guid) is TSM.BaseComponent fresh)
-                        result.ComponentPreview.Add(MapComponent(fresh));
+                        result.ComponentPreview.Add(MapComponent(fresh, includeChildren: true));
                 }
             }
         }
@@ -1791,7 +1799,7 @@ public sealed partial class TeklaModelService : ITeklaModelService
             var guid = result.ComponentPreview[i].Guid;
             if (string.IsNullOrWhiteSpace(guid) || guid == "(preview)") continue;
             if (TrySelectObjectByGuid(model, guid) is TSM.BaseComponent fresh)
-                result.ComponentPreview[i] = MapComponent(fresh);
+                result.ComponentPreview[i] = MapComponent(fresh, includeChildren: true);
         }
     }
 
@@ -1976,7 +1984,20 @@ public sealed partial class TeklaModelService : ITeklaModelService
         }
 
         if (spec.Start is null || spec.End is null) return null;
-        var beam = new TSM.Beam(ToPoint(spec.Start), ToPoint(spec.End));
+        var beam = kind == "column"
+            ? new TSM.Beam(TSM.Beam.BeamTypeEnum.COLUMN)
+              {
+                  StartPoint = ToPoint(spec.Start),
+                  EndPoint = ToPoint(spec.End),
+              }
+            : new TSM.Beam(ToPoint(spec.Start), ToPoint(spec.End));
+        if (kind == "column")
+        {
+            // Center vertical columns on their grid intersection by default (issue #49).
+            // Explicit spec.Position / MatchPositionGuid below still overrides this.
+            beam.Position.Plane = TSM.Position.PlaneEnum.MIDDLE;
+            beam.Position.Depth = TSM.Position.DepthEnum.MIDDLE;
+        }
         if (!string.IsNullOrWhiteSpace(spec.Profile)) beam.Profile.ProfileString = spec.Profile;
         if (!string.IsNullOrWhiteSpace(spec.Material)) beam.Material.MaterialString = spec.Material;
         if (!string.IsNullOrWhiteSpace(spec.Class)) beam.Class = spec.Class;
@@ -2089,7 +2110,7 @@ public sealed partial class TeklaModelService : ITeklaModelService
         return guid == Guid.Empty ? "" : guid.ToString();
     }
 
-    private static ComponentInfo MapComponent(TSM.BaseComponent component)
+    private static ComponentInfo MapComponent(TSM.BaseComponent component, bool includeChildren = false)
     {
         var info = new ComponentInfo
         {
@@ -2112,7 +2133,54 @@ public sealed partial class TeklaModelService : ITeklaModelService
             info.AutoDirection = connection.AutoDirectionType.ToString();
             info.Status = connection.Status.ToString();
         }
+        else if (component is TSM.Detail detail)
+        {
+            info.PrimaryGuid = ModelGuid(detail.GetPrimaryObject());
+            if (detail.UpVector != null)
+                info.UpVector = new Point3D(
+                    detail.UpVector.X, detail.UpVector.Y, detail.UpVector.Z);
+            info.AutoDirection = detail.AutoDirectionType.ToString();
+            info.Status = detail.Status.ToString();
+        }
+        else if (component is TSM.Seam seam)
+        {
+            info.PrimaryGuid = ModelGuid(seam.GetPrimaryObject());
+            foreach (var item in seam.GetSecondaryObjects())
+                if (item is TSM.ModelObject secondary)
+                    info.SecondaryGuids.Add(ModelGuid(secondary));
+            if (seam.UpVector != null)
+                info.UpVector = new Point3D(
+                    seam.UpVector.X, seam.UpVector.Y, seam.UpVector.Z);
+            info.AutoDirection = seam.AutoDirectionType.ToString();
+            info.Status = seam.Status.ToString();
+        }
+
+        if (includeChildren)
+            ReadComponentChildren(component, info);
         return info;
+    }
+
+    private static void ReadComponentChildren(TSM.BaseComponent component, ComponentInfo info)
+    {
+        try
+        {
+            var count = 0;
+            var types = new SortedSet<string>(StringComparer.Ordinal);
+            var children = component.GetChildren();
+            if (children == null) return;
+            while (children.MoveNext())
+            {
+                if (children.Current is null) continue;
+                count++;
+                if (types.Count < MaxChildTypes) types.Add(children.Current.GetType().Name);
+            }
+            info.ChildCount = count;
+            info.ChildTypes = types.ToList();
+        }
+        catch
+        {
+            // Best-effort: leave ChildCount/ChildTypes null rather than reporting a misleading empty list.
+        }
     }
 
     private static ReferenceGeometryInfo MapReferenceGeometry(

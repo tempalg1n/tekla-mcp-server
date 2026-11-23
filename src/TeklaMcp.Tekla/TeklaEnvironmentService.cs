@@ -173,18 +173,31 @@ public sealed partial class TeklaModelService
                 case "components":
                     return CatalogListing.Page(kind, Drain<TSC.ComponentItem>(catalog.GetComponentItems()),
                         c => new[] { c.Name, c.UIName },
-                        c => new CatalogItemInfo
+                        c =>
                         {
-                            Name = c.Name ?? "",
-                            Type = c.Type.ToString(),
-                            Number = c.Number,
-                            Properties = query.Details
-                                ? new Dictionary<string, string>
-                                {
-                                    ["uiName"] = c.UIName ?? "",
-                                    ["attributeFileExtension"] = c.AttributeFileExtension ?? "",
-                                }
-                                : new Dictionary<string, string>(),
+                            // System components leave c.Name empty and put their readable name in
+                            // c.UIName (issue #49 F8). Fall back so Name is never blank without details=true.
+                            var apiName = c.Name ?? "";
+                            var uiName = c.UIName ?? "";
+                            var props = new Dictionary<string, string>();
+                            if (query.Details)
+                            {
+                                props["uiName"] = uiName;
+                                props["apiName"] = apiName;
+                                props["attributeFileExtension"] = c.AttributeFileExtension ?? "";
+                            }
+                            else if (!string.IsNullOrWhiteSpace(uiName) &&
+                                     !string.Equals(uiName, apiName, StringComparison.Ordinal))
+                            {
+                                props["uiName"] = uiName;
+                            }
+                            return new CatalogItemInfo
+                            {
+                                Name = !string.IsNullOrWhiteSpace(apiName) ? apiName : uiName,
+                                Type = c.Type.ToString(),
+                                Number = c.Number,
+                                Properties = props,
+                            };
                         },
                         query, BackendName);
                 default: // uda_definitions

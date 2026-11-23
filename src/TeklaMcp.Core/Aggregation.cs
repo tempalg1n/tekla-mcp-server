@@ -161,4 +161,80 @@ public static class Aggregation
     /// <summary>Join two message fragments with a space, tolerating either being empty.</summary>
     public static string Append(string? current, string next) =>
         string.IsNullOrWhiteSpace(current) ? next : current + " " + next;
+
+    /// <summary>
+    /// Round-robin sample across multiple sources up to <paramref name="sampleSize"/> matching
+    /// items (issue #49: sequential budget splitting left most of the budget unused when several
+    /// part-type buckets were empty). Spreads the budget evenly across non-empty buckets and sets
+    /// <paramref name="truncated"/> true ONLY when at least one more matching item exists past
+    /// the budget.
+    /// </summary>
+    public static List<T> SampleRoundRobin<T>(
+        IReadOnlyList<IEnumerable<T>> sources,
+        int sampleSize,
+        Func<T, bool> accept,
+        out bool truncated)
+    {
+        truncated = false;
+        var taken = new List<T>();
+        if (sources == null || sources.Count == 0 || sampleSize <= 0) return taken;
+
+        var active = new List<IEnumerator<T>>(sources.Count);
+        try
+        {
+            foreach (var src in sources)
+                if (src != null) active.Add(src.GetEnumerator());
+
+            while (taken.Count < sampleSize && active.Count > 0)
+            {
+                for (var i = 0; i < active.Count && taken.Count < sampleSize;)
+                {
+                    if (TryTakeNext(active[i], accept, out var item))
+                    {
+                        taken.Add(item);
+                        i++;
+                    }
+                    else
+                    {
+                        active[i].Dispose();
+                        active.RemoveAt(i);
+                    }
+                }
+            }
+
+            // Probe for one more matching item so truncated=true means there really is more data.
+            if (taken.Count >= sampleSize)
+            {
+                for (var i = 0; i < active.Count; i++)
+                {
+                    if (TryTakeNext(active[i], accept, out _))
+                    {
+                        truncated = true;
+                        break;
+                    }
+                }
+            }
+        }
+        finally
+        {
+            foreach (var e in active)
+                try { e.Dispose(); } catch { }
+        }
+        return taken;
+    }
+
+    private static bool TryTakeNext<T>(IEnumerator<T> enumerator, Func<T, bool> accept, out T item)
+    {
+        while (enumerator.MoveNext())
+        {
+            var current = enumerator.Current;
+            if (accept(current))
+            {
+                item = current;
+                return true;
+            }
+        }
+        item = default!;
+        return false;
+    }
 }

@@ -123,10 +123,41 @@ public class PartWriteCheckTests
         Assert.Equal(parts.Count, preview.PreviewTotal);
         Assert.True(preview.PreviewTruncated);
         Assert.Null(preview.Verification);
+        // Issue #49 F3: preview shows planned post-change values without mutating the model.
+        Assert.All(preview.Preview, item => Assert.Equal("7", item.Class));
+        Assert.NotEqual("7", model.GetObjectByGuid(parts[0].Guid)!.Class);
 
         var applied = model.ModifyParts(mods, apply: true);
         Assert.Equal("verified", applied.Verification!.Status);
         Assert.Equal(parts.Count, applied.Verification.CheckedObjects);
         Assert.True(applied.PreviewTruncated);
+    }
+
+    [Fact]
+    public void ApplyPreview_overlays_fields_handles_and_position_without_mutating_source()
+    {
+        var current = new ModelObjectInfo
+        {
+            Guid = "g1", Type = "Beam", Name = "OLD", Profile = "IPE300", Material = "A36", Class = "1",
+            StartX = 0, StartY = 0, StartZ = 0, EndX = 6000, EndY = 0, EndZ = 0,
+            Position = new PartPosition { Plane = "MIDDLE", Depth = "BEHIND" },
+        };
+        var mod = new PartModification
+        {
+            Guid = "g1",
+            Material = "SS400",
+            SwapHandles = true,
+            Position = new PartPosition { Depth = "MIDDLE" },
+        };
+
+        var planned = PartWriteCheck.ApplyPreview(current, mod);
+
+        Assert.Equal("A36", current.Material);
+        Assert.Equal("SS400", planned.Material);
+        Assert.Equal("IPE300", planned.Profile);
+        Assert.Equal(6000, planned.StartX);
+        Assert.Equal(0, planned.EndX);
+        Assert.Equal("MIDDLE", planned.Position!.Plane);
+        Assert.Equal("MIDDLE", planned.Position.Depth);
     }
 }

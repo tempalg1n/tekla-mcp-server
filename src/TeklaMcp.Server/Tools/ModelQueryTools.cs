@@ -62,11 +62,22 @@ public static class ModelQueryTools
             limit);
 
     [McpServerTool(Name = "tekla_get_object_by_guid", ReadOnly = true, OpenWorld = false)]
-    [Description("Look up a single object by its Tekla GUID. Returns null if not found.")]
-    public static ModelObjectInfo? GetObjectByGuid(
+    [Description("Look up a single object by its Tekla GUID. Returns the object if found, or " +
+                 "{ found: false, guid, message } when no object with that GUID exists.")]
+    public static object GetObjectByGuid(
         ITeklaModelService model,
         [Description("The Tekla GUID, e.g. '0a1b2c3d-1234-5678-9abc-def012345678'.")] string guid)
-        => model.GetObjectByGuid(guid);
+    {
+        var found = model.GetObjectByGuid(guid);
+        return found != null
+            ? (object)found
+            : new
+            {
+                found = false,
+                guid = (guid ?? "").Trim(),
+                message = "No object found with this GUID in the model.",
+            };
+    }
 
     [McpServerTool(Name = "tekla_get_selected_objects", ReadOnly = true, OpenWorld = false)]
     [Description("Return the objects the user currently has selected in the Tekla Structures UI. " +

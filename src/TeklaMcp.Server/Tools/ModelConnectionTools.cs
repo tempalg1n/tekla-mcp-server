@@ -298,22 +298,27 @@ public static class ModelConnectionTools
     }
 
     [McpServerTool(Name = "tekla_create_component", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]
-    [Description("Insert a plugin, custom component or system component with an ORDERED input list — the " +
-                 "way to place what tekla_create_connection (primary + secondaries) cannot: plugins that take " +
-                 "points, point pairs, polygons and objects in a specific order. inputs items: " +
+    [Description("Insert a plugin, custom component, system component or detail (single-part detail such as " +
+                 "Base plate 1004) with an ORDERED input list — the way to place what tekla_create_connection " +
+                 "(primary + secondaries) cannot: plugins that take points, point pairs, polygons and objects " +
+                 "in a specific order, and details that attach to one primary part at a reference point. " +
+                 "Use kind='detail' with inputs [{type:'object', guid}, {type:'point', points:[p]}] and " +
+                 "number=1004 (or a custom detail name) for system/custom details; use tekla_create_connection " +
+                 "for system connections (e.g. 144 End plate). inputs items: " +
                  "{type:'object', guid} | {type:'point', points:[p]} | {type:'two_points', points:[p1,p2]} | " +
                  "{type:'polygon', points:[p1,p2,p3,…]}, GLOBAL mm, in the order the component's input " +
                  "definition expects. attributesFile loads a saved attribute set first; attributes then " +
                  "override single values ({name, value, type:'string'|'int'|'double'} — the type must match the " +
-                 "component's). Names come from tekla_list_catalog kind=components. Preview unless apply=true. " +
-                 "After apply every component is read back with its children: childCount=0 means the plugin's Run " +
-                 "created nothing (it is reported as an error) — Tekla does not expose why; check its log.")]
+                 "component's). Names/numbers come from tekla_list_catalog kind=components. Preview unless " +
+                 "apply=true. After apply every component is read back with its children: childCount=0 means " +
+                 "the component's Run created nothing (it is reported as an error) — Tekla does not expose why; " +
+                 "check its log.")]
     public static WriteResult CreateComponent(
         ITeklaModelService model,
-        [Description("Plugin / custom component name (system components: may be empty).")] string name,
-        [Description("Ordered input items: object / point / two_points / polygon.")] IReadOnlyList<ComponentInputSpec> inputs,
-        [Description("plugin (default), custom, or system.")] string? kind = null,
-        [Description("kind=system only: the component number.")] int? number = null,
+        [Description("Plugin / custom component/detail name (system components/details: may be empty when number > 0).")] string name,
+        [Description("Ordered input items: object / point / two_points / polygon. kind=detail requires one object + one point.")] IReadOnlyList<ComponentInputSpec> inputs,
+        [Description("plugin (default), custom, system, or detail (system/custom Detail on one part + point).")] string? kind = null,
+        [Description("kind=system or kind=detail: the system component/detail number (e.g. 1004).")] int? number = null,
         [Description("Saved attributes file to load first (as in the component dialog).")] string? attributesFile = null,
         [Description("Attribute overrides: {name, value, type}.")] IReadOnlyList<ComponentAttributeSpec>? attributes = null,
         [Description("Set true to insert. Default false = preview.")] bool apply = false,

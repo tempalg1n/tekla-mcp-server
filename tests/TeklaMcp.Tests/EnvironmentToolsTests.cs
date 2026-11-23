@@ -124,6 +124,18 @@ public class EnvironmentToolsTests
     }
 
     [Fact]
+    public void System_component_with_blank_api_name_falls_back_to_ui_name_without_details()
+    {
+        // Issue #49 F8: Tekla system components leave ComponentItem.Name blank and put the label in UIName.
+        var result = new MockTeklaModelService().ListCatalog(
+            new CatalogQuery { Kind = "components", NameContains = "1004", Details = false });
+        var item = Assert.Single(result.Items);
+        Assert.Equal(1004, item.Number);
+        Assert.Equal("Base plate (1004)", item.Name);
+        Assert.Equal("DETAIL", item.Type);
+    }
+
+    [Fact]
     public void Mock_details_are_opt_in()
     {
         var mock = new MockTeklaModelService();

@@ -494,12 +494,17 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
         if (topValuesPerField <= 0) topValuesPerField = 5;
 
         query ??= new ObjectQuery();
-        var matching = ScopedObjects(query.UseSelection, partsOnly && string.IsNullOrWhiteSpace(query.Type))
-            .Where(o => MatchesFilters(o, query))
-            .ToList();
-        var sample = Limit(matching, sampleSize);
+        var chunked = !query.UseSelection && string.IsNullOrWhiteSpace(query.Type) && partsOnly;
+        var scoped = ScopedObjects(query.UseSelection, partsOnly && string.IsNullOrWhiteSpace(query.Type));
+        var sources = chunked
+            ? scoped.GroupBy(o => o.Type ?? "", StringComparer.OrdinalIgnoreCase)
+                .Select(g => (IEnumerable<ModelObjectInfo>)g)
+                .ToList()
+            : new List<IEnumerable<ModelObjectInfo>> { scoped };
+        var sample = Aggregation.SampleRoundRobin(
+            sources, sampleSize, o => MatchesFilters(o, query), out var truncated);
         result.SampledObjects = sample.Count;
-        result.Truncated = sample.Count < matching.Count;
+        result.Truncated = truncated;
 
         var valueCounts = new Dictionary<string, Dictionary<string, int>>(StringComparer.OrdinalIgnoreCase);
         foreach (var obj in sample)
@@ -742,8 +747,24 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
             if (obj is null) { result.Errors.Add($"Not found: {mod.Guid}"); continue; }
 
             result.PlannedCount++;
+            if (!apply)
+            {
+                PartPosition? matchedPos = null;
+                if (!string.IsNullOrWhiteSpace(mod.MatchPositionGuid))
+                {
+                    var sourcePart = GetObjectByGuid(mod.MatchPositionGuid!);
+                    if (sourcePart == null)
+                    {
+                        result.Errors.Add($"Position source part not found: {mod.MatchPositionGuid}");
+                        continue;
+                    }
+                    matchedPos = sourcePart.Position;
+                }
+                if (result.Preview.Count < 20)
+                    result.Preview.Add(PartWriteCheck.ApplyPreview(obj, mod, matchedPos));
+                continue;
+            }
             if (result.Preview.Count < 20) result.Preview.Add(obj);
-            if (!apply) continue;
 
             PartWriteCheck.ExpectedEnds(
                 mod,
@@ -2160,7 +2181,10 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
             Profile = spec.Profile ?? "",
             Material = spec.Material ?? "",
             Finish = "PAINT",
-            Position = ResolveMockPosition(spec.MatchPositionGuid, spec.Position),
+            Position = ResolveMockPosition(
+                spec.MatchPositionGuid,
+                spec.Position,
+                kind == "column" ? new PartPosition { Plane = "MIDDLE", Depth = "MIDDLE" } : null),
         };
 
         if (spec.Start != null && spec.End != null)

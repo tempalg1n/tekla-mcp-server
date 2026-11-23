@@ -125,15 +125,33 @@ public sealed partial class MockTeklaModelService
             kind,
             source,
             i => i.AltName is null ? new[] { i.Name } : new[] { i.Name, i.AltName },
-            i => new CatalogItemInfo
+            i =>
             {
-                Name = i.Name,
-                Type = i.Type,
-                SubType = i.SubType,
-                Number = i.Number,
-                Properties = query.Details
+                var props = query.Details
                     ? new Dictionary<string, string>(i.Details)
-                    : new Dictionary<string, string>(),
+                    : new Dictionary<string, string>();
+                if (kind == "components")
+                {
+                    var uiName = i.AltName ?? "";
+                    if (query.Details)
+                    {
+                        props["uiName"] = uiName;
+                        props["apiName"] = i.Name;
+                    }
+                    else if (!string.IsNullOrWhiteSpace(uiName) &&
+                             !string.Equals(uiName, i.Name, StringComparison.Ordinal))
+                    {
+                        props["uiName"] = uiName;
+                    }
+                }
+                return new CatalogItemInfo
+                {
+                    Name = !string.IsNullOrWhiteSpace(i.Name) ? i.Name : (i.AltName ?? ""),
+                    Type = i.Type,
+                    SubType = i.SubType,
+                    Number = i.Number,
+                    Properties = props,
+                };
             },
             query,
             BackendName);
@@ -164,6 +182,7 @@ public sealed partial class MockTeklaModelService
             case "components":
                 yield return new MockCatalogItem { Name = "Clip angle", AltName = "Clip angle (141)", Type = "CONNECTION", Number = 141 };
                 yield return new MockCatalogItem { Name = "End plate", AltName = "End plate (144)", Type = "CONNECTION", Number = 144 };
+                yield return new MockCatalogItem { Name = "", AltName = "Base plate (1004)", Type = "DETAIL", Number = 1004 };
                 yield return new MockCatalogItem { Name = "KXMp_Handrail", AltName = "KXMp Handrail", Type = "COMPONENT", Number = -100000 };
                 break;
             case "uda_definitions":

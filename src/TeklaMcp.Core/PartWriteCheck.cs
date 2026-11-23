@@ -35,6 +35,94 @@ public static class PartWriteCheck
         if (mod.NewEnd != null) end = mod.NewEnd;
     }
 
+    /// <summary>
+    /// Build a non-mutating copy of <paramref name="current"/> with the planned edits from
+    /// <paramref name="mod"/> overlaid, so <c>tekla_modify_part(s)</c> previews show the intended
+    /// post-change values rather than only the old state (issue #49 F3).
+    /// </summary>
+    public static ModelObjectInfo ApplyPreview(
+        ModelObjectInfo current, PartModification mod, PartPosition? matchedPosition = null)
+    {
+        var copy = new ModelObjectInfo
+        {
+            Guid = current.Guid,
+            Id = current.Id,
+            Type = current.Type,
+            Name = !string.IsNullOrWhiteSpace(mod.Name) ? mod.Name! : current.Name,
+            Class = !string.IsNullOrWhiteSpace(mod.Class) ? mod.Class! : current.Class,
+            Profile = !string.IsNullOrWhiteSpace(mod.Profile) ? mod.Profile! : current.Profile,
+            Material = !string.IsNullOrWhiteSpace(mod.Material) ? mod.Material! : current.Material,
+            Finish = current.Finish,
+            AssemblyPos = current.AssemblyPos,
+            LengthMm = current.LengthMm,
+            WeightKg = current.WeightKg,
+            StartX = current.StartX,
+            StartY = current.StartY,
+            StartZ = current.StartZ,
+            EndX = current.EndX,
+            EndY = current.EndY,
+            EndZ = current.EndZ,
+            CenterX = current.CenterX,
+            CenterY = current.CenterY,
+            CenterZ = current.CenterZ,
+            MinX = current.MinX,
+            MinY = current.MinY,
+            MinZ = current.MinZ,
+            MaxX = current.MaxX,
+            MaxY = current.MaxY,
+            MaxZ = current.MaxZ,
+            Position = MergePosition(matchedPosition ?? current.Position, mod.Position),
+        };
+
+        var origStart = current.StartX.HasValue
+            ? new Point3D(current.StartX.Value, current.StartY ?? 0, current.StartZ ?? 0)
+            : null;
+        var origEnd = current.EndX.HasValue
+            ? new Point3D(current.EndX.Value, current.EndY ?? 0, current.EndZ ?? 0)
+            : null;
+        ExpectedEnds(mod, origStart, origEnd, out var nextStart, out var nextEnd);
+        if (nextStart != null)
+        {
+            copy.StartX = nextStart.X;
+            copy.StartY = nextStart.Y;
+            copy.StartZ = nextStart.Z;
+        }
+        if (nextEnd != null)
+        {
+            copy.EndX = nextEnd.X;
+            copy.EndY = nextEnd.Y;
+            copy.EndZ = nextEnd.Z;
+        }
+        if ((nextStart != null || nextEnd != null) &&
+            copy.StartX.HasValue && copy.StartY.HasValue && copy.StartZ.HasValue &&
+            copy.EndX.HasValue && copy.EndY.HasValue && copy.EndZ.HasValue)
+        {
+            copy.CenterX = (copy.StartX.Value + copy.EndX.Value) / 2.0;
+            copy.CenterY = (copy.StartY.Value + copy.EndY.Value) / 2.0;
+            copy.CenterZ = (copy.StartZ.Value + copy.EndZ.Value) / 2.0;
+            var dx = copy.EndX.Value - copy.StartX.Value;
+            var dy = copy.EndY.Value - copy.StartY.Value;
+            var dz = copy.EndZ.Value - copy.StartZ.Value;
+            copy.LengthMm = Math.Round(Math.Sqrt(dx * dx + dy * dy + dz * dz), 1);
+        }
+
+        return copy;
+    }
+
+    private static PartPosition? MergePosition(PartPosition? basis, PartPosition? overlay)
+    {
+        if (basis == null && overlay == null) return null;
+        return new PartPosition
+        {
+            Plane = !string.IsNullOrWhiteSpace(overlay?.Plane) ? overlay!.Plane : basis?.Plane,
+            PlaneOffset = overlay?.PlaneOffset ?? basis?.PlaneOffset,
+            Rotation = !string.IsNullOrWhiteSpace(overlay?.Rotation) ? overlay!.Rotation : basis?.Rotation,
+            RotationOffset = overlay?.RotationOffset ?? basis?.RotationOffset,
+            Depth = !string.IsNullOrWhiteSpace(overlay?.Depth) ? overlay!.Depth : basis?.Depth,
+            DepthOffset = overlay?.DepthOffset ?? basis?.DepthOffset,
+        };
+    }
+
     /// <summary>Requested fields that <paramref name="stored"/> does not hold.</summary>
     public static List<FieldMismatch> Compare(
         PartModification mod, ModelObjectInfo stored, Point3D? expectedStart, Point3D? expectedEnd)
