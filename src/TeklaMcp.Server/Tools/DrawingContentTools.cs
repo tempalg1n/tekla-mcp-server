@@ -481,10 +481,15 @@ public static class DrawingContentTools
             expectedModelPath: expectedModelPath);
 
     [McpServerTool(Name = "tekla_create_drawing_arc", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]
-    [Description("Create an arc from three points, or two points plus radius. Preview unless apply=true.")]
+    [Description("Create an arc in the ACTIVE drawing from three points — either (start; end; center) " +
+                 "equidistant from center (default pointsMode='start_end_center', matching Tekla's " +
+                 "Drawing.Arc constructor) or three points ON the arc (start; mid; end with " +
+                 "pointsMode='through', where the server computes the center) — or from two points " +
+                 "plus radius. Preview unless apply=true.")]
     public static DrawingWriteResult CreateDrawingArc(
         ITeklaModelService model,
-        [Description("Two or three points 'x,y,z; ...'.")] string points,
+        [Description("Two points 'start; end' (with radius) or three points 'start; end; center' " +
+                     "(or 'start; mid; end' when pointsMode='through').")] string points,
         [Description("Radius when only two points are supplied.")] double? radius = null,
         [Description("Target View ID.")] int? viewId = null,
         [Description("Target View ID2.")] int? viewId2 = null,
@@ -492,10 +497,12 @@ public static class DrawingContentTools
         [Description("Target view index (default 0); use -1 with coordinateSpace=sheet.")] int viewIndex = 0,
         [Description("Saved arc attributes file.")] string attributeFile = "",
         [Description("Set true to create; false returns preview.")] bool apply = false,
-        [Description(ToolHelpers.ExpectedModelPathDescription)] string? expectedModelPath = null) =>
+        [Description(ToolHelpers.ExpectedModelPathDescription)] string? expectedModelPath = null,
+        [Description("3-point convention: 'start_end_center' (default) or 'through' (3 points on the arc).")]
+        string pointsMode = "start_end_center") =>
         CreateOne(model, "arc", points, viewId, viewId2, viewIndex, coordinateSpace,
             attributeFile, radius: radius, apply: apply,
-            expectedModelPath: expectedModelPath);
+            expectedModelPath: expectedModelPath, arcPointsMode: pointsMode);
 
     [McpServerTool(Name = "tekla_create_drawing_polyline", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]
     [Description("Create a polyline in the ACTIVE drawing. Preview unless apply=true.")]
@@ -946,7 +953,8 @@ public static class DrawingContentTools
         Point3D? leaderStart = null,
         Point3D? lineEnd = null,
         string? contentText = null,
-        string? copyContentFrom = null)
+        string? copyContentFrom = null,
+        string? arcPointsMode = null)
     {
         var normalizedKind = (kind ?? "").Trim().Replace("-", "_").ToLowerInvariant();
         var normalizedSpace = (coordinateSpace ?? "view").Trim().ToLowerInvariant();
@@ -990,6 +998,11 @@ public static class DrawingContentTools
             return ToolValidationFailure(
                 "create_drawing_objects", apply,
                 "arc requires three points or two points plus radius > 0.");
+        if (normalizedKind == "arc" && parsedPoints.Count >= 3 &&
+            DimensionMath.NormalizeArcPointsMode(arcPointsMode) == null)
+            return ToolValidationFailure(
+                "create_drawing_objects", apply,
+                "pointsMode must be 'start_end_center' (default) or 'through'.");
         if (normalizedKind == "mark" && !System.Guid.TryParse(modelGuid, out _))
             return ToolValidationFailure(
                 "create_drawing_objects", apply,
@@ -1017,6 +1030,7 @@ public static class DrawingContentTools
                 SymbolIndex = symbolIndex,
                 SubType = subType ?? "",
                 Radius = radius,
+                ArcPointsMode = string.IsNullOrWhiteSpace(arcPointsMode) ? null : arcPointsMode,
                 Bulge = bulge,
                 AngleDegrees = angleDegrees,
                 UpDirection = upDirection,

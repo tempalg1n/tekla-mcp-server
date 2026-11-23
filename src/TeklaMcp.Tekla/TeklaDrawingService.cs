@@ -115,6 +115,7 @@ public sealed partial class TeklaModelService
                 .Take(cap)
                 .Select(MapIdentifier)
                 .ToList();
+            ResolveIdentifierGuids(result.Items);
             result.ReturnedCount = result.Items.Count;
             result.Truncated = result.Offset + result.ReturnedCount < result.TotalCount;
         }
@@ -309,6 +310,9 @@ public sealed partial class TeklaModelService
             }
             result.PlannedCount = 1;
             result.DrawingPreview.Add(MapDrawing(drawing, TryGetActiveDrawing(handler)));
+            var numberingUpToDate = TryIsNumberingUpToDate();
+            if (numberingUpToDate == false)
+                result.Warnings.Add(NumberingNotUpToDateWarning);
             if (!apply) return result;
 
             var active = TryGetActiveDrawing(handler);
@@ -326,14 +330,20 @@ public sealed partial class TeklaModelService
 
             if (!handler.SetActiveDrawing(drawing, showDrawing))
             {
-                result.Message = "Tekla rejected SetActiveDrawing.";
+                result.Message = "Tekla rejected SetActiveDrawing." +
+                    (numberingUpToDate == false ? " " + NumberingNotUpToDateHint : "");
                 return result;
             }
             result.ModifiedCount = 1;
         }
         catch (Exception ex)
         {
-            result.Message = DrawingFailure(result, ex);
+            var failure = DrawingFailure(result, ex);
+            if (TryIsNumberingUpToDate() == false &&
+                failure.IndexOf("numbering", StringComparison.OrdinalIgnoreCase) < 0)
+                failure += " " + NumberingNotUpToDateHint;
+            result.Message = failure;
+            result.Errors.Add(failure);
         }
         return result;
     }
@@ -407,6 +417,9 @@ public sealed partial class TeklaModelService
         var result = NewDrawingWriteResult("create_drawings", apply);
         var safeSpecs = (specs ?? new List<DrawingSpec>()).Take(DrawingBatchLimit).ToList();
         result.PlannedCount = safeSpecs.Count;
+        var numberingUpToDate = TryIsNumberingUpToDate();
+        if (numberingUpToDate == false)
+            result.Warnings.Add(NumberingNotUpToDateWarning);
         if (!apply)
         {
             foreach (var spec in safeSpecs)
@@ -438,7 +451,6 @@ public sealed partial class TeklaModelService
                     // optional follow-up so a rejected rename/commit cannot be reported as
                     // "nothing created".
                     result.CreatedCount++;
-                    result.DrawingPreview.Add(MapDrawing(drawing, null));
                     if (!string.IsNullOrWhiteSpace(spec.Name))
                     {
                         drawing.Name = spec.Name;
@@ -450,6 +462,12 @@ public sealed partial class TeklaModelService
                     StampDrawingOrigin(drawing, "mcp:create_drawing");
                     CommitDrawingChanges(
                         drawing, "Tekla MCP: create drawing", result);
+                    // Map AFTER rename/commit so DrawingPreview carries the stored Name (issue #49).
+                    var createdInfo = MapDrawing(drawing, null);
+                    if (string.IsNullOrEmpty(createdInfo.AssociatedModelGuid) &&
+                        !string.IsNullOrWhiteSpace(spec.ModelGuid))
+                        createdInfo.AssociatedModelGuid = spec.ModelGuid!;
+                    result.DrawingPreview.Add(createdInfo);
                 }
                 catch (Exception exItem)
                 {
@@ -603,6 +621,7 @@ public sealed partial class TeklaModelService
             result.DrawingPreview.AddRange(drawings.Take(20).Select(d => MapDrawing(d, active)));
             if (!apply) return result;
 
+            var modifiedDrawings = new List<TSD.Drawing>();
             foreach (var drawing in drawings)
             {
                 try
@@ -613,10 +632,21 @@ public sealed partial class TeklaModelService
                     result.ModifiedCount++;
                     CommitDrawingChanges(
                         drawing, "Tekla MCP: modify drawing", result);
+                    modifiedDrawings.Add(drawing);
                 }
                 catch (Exception exItem)
                 {
                     result.Errors.Add(DrawingLabel(drawing) + ": " + DrawingFailure(result, exItem));
+                }
+            }
+            if (modifiedDrawings.Count > 0)
+            {
+                // Replace the pre-edit preview with the updated drawing state (issue #49).
+                result.DrawingPreview.Clear();
+                foreach (var d in modifiedDrawings.Take(20))
+                {
+                    try { d.Select(); } catch { }
+                    result.DrawingPreview.Add(MapDrawing(d, active));
                 }
             }
         }
@@ -649,6 +679,11 @@ public sealed partial class TeklaModelService
             var drawings = ResolveDrawings(handler, query, limit ?? DrawingBatchLimit);
             result.PlannedCount = drawings.Count;
             result.DrawingPreview.AddRange(drawings.Take(20).Select(d => MapDrawing(d, active)));
+            var numberingUpToDate = (op == "update" || op == "print") ? TryIsNumberingUpToDate() : null;
+            if (numberingUpToDate == false)
+                result.Warnings.Add(NumberingNotUpToDateWarning);
+
+            var plannedOutputs = new List<string>();
             if (op == "print")
             {
                 var options = printOptions ?? new DrawingPrintOptions();
@@ -663,16 +698,16 @@ public sealed partial class TeklaModelService
                 foreach (var drawing in drawings)
                 {
                     var path = ResolvePrintOutput(drawing, options);
-                    if (!string.IsNullOrWhiteSpace(path)) result.OutputFiles.Add(path);
+                    if (!string.IsNullOrWhiteSpace(path)) plannedOutputs.Add(path);
                 }
-                if (result.OutputFiles.Any(path => !System.IO.Path.IsPathRooted(path)))
+                if (plannedOutputs.Any(path => !System.IO.Path.IsPathRooted(path)))
                 {
                     result.Message =
                         "Every print output path must be absolute; relative paths depend on the server process directory.";
                     return result;
                 }
-                if (result.OutputFiles.Distinct(StringComparer.OrdinalIgnoreCase).Count() !=
-                    result.OutputFiles.Count)
+                if (plannedOutputs.Distinct(StringComparer.OrdinalIgnoreCase).Count() !=
+                    plannedOutputs.Count)
                 {
                     result.Message =
                         "The output template resolves multiple drawings to the same file. " +
@@ -681,7 +716,7 @@ public sealed partial class TeklaModelService
                 }
                 if (!options.Overwrite)
                 {
-                    var existing = result.OutputFiles
+                    var existing = plannedOutputs
                         .Where(System.IO.File.Exists)
                         .ToList();
                     if (existing.Count > 0)
@@ -693,7 +728,23 @@ public sealed partial class TeklaModelService
                     }
                 }
             }
-            if (!apply) return result;
+            if (!apply)
+            {
+                // Preview lists the planned PDF paths; apply=true populates OutputFiles ONLY for
+                // files that PrintDrawing actually wrote (issue #49 F10).
+                result.OutputFiles.AddRange(plannedOutputs);
+                return result;
+            }
+            if (op == "update" && numberingUpToDate == false)
+            {
+                // Issue #49 F1: Tekla's UpdateDrawing returns true on an un-numbered model while
+                // leaving the drawing unopenable with DrawingNotUpToDateException. Refuse cleanly.
+                result.Message =
+                    "Refused: model numbering is not up to date (IsNumberingUpToDateAll=false). " +
+                    "Run numbering in Tekla before updating drawings.";
+                result.Errors.Add(result.Message);
+                return result;
+            }
             if (op == "print" && active != null)
             {
                 result.Message =
@@ -754,7 +805,11 @@ public sealed partial class TeklaModelService
                 }
                 catch (Exception exItem)
                 {
-                    result.Errors.Add(DrawingLabel(drawing) + ": " + DrawingFailure(result, exItem));
+                    var err = DrawingFailure(result, exItem);
+                    if (op == "print" && numberingUpToDate == false &&
+                        err.IndexOf("numbering", StringComparison.OrdinalIgnoreCase) < 0)
+                        err += " " + NumberingNotUpToDateHint;
+                    result.Errors.Add(DrawingLabel(drawing) + ": " + err);
                 }
             }
         }
@@ -899,17 +954,17 @@ public sealed partial class TeklaModelService
 
         if (drawing is TSD.AssemblyDrawing assembly)
         {
-            info.AssociatedModelGuid = SafeGuid(assembly.AssemblyIdentifier);
+            info.AssociatedModelGuid = ResolveAssociatedGuid(assembly.AssemblyIdentifier);
             info.SheetNumber = assembly.SheetNumber;
         }
         else if (drawing is TSD.SinglePartDrawing single)
         {
-            info.AssociatedModelGuid = SafeGuid(single.PartIdentifier);
+            info.AssociatedModelGuid = ResolveAssociatedGuid(single.PartIdentifier);
             info.SheetNumber = single.SheetNumber;
         }
         else if (drawing is TSD.CastUnitDrawing cast)
         {
-            info.AssociatedModelGuid = SafeGuid(cast.CastUnitIdentifier);
+            info.AssociatedModelGuid = ResolveAssociatedGuid(cast.CastUnitIdentifier);
             info.SheetNumber = cast.SheetNumber;
         }
 
@@ -1026,6 +1081,63 @@ public sealed partial class TeklaModelService
 
     private static DateTime? NullableDate(DateTime value) =>
         value == DateTime.MinValue ? (DateTime?)null : value;
+
+    private const string NumberingNotUpToDateWarning =
+        "Model numbering is NOT up to date (IsNumberingUpToDateAll=false). Drawings on an un-numbered " +
+        "model may receive temporary '[A.0]'/'[P.0]' marks and fail to open or print with " +
+        "DrawingNotUpToDateException even when upToDateStatus reports DrawingIsUpToDate. Run numbering in Tekla first.";
+
+    private const string NumberingNotUpToDateHint =
+        "Model numbering is not up to date (IsNumberingUpToDateAll=false) — run numbering in Tekla first.";
+
+    private static bool? TryIsNumberingUpToDate()
+    {
+        try
+        {
+            return TSM.Operations.Operation.IsNumberingUpToDateAll();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string ResolveAssociatedGuid(TS.Identifier identifier)
+    {
+        var guid = SafeGuid(identifier);
+        if (!string.IsNullOrEmpty(guid) || identifier.ID == 0) return guid;
+        try
+        {
+            var mo = GetConnectedModel().SelectModelObject(new TS.Identifier(identifier.ID));
+            if (mo != null && mo.Identifier.GUID != Guid.Empty)
+                return mo.Identifier.GUID.ToString();
+        }
+        catch
+        {
+            // Best-effort: drawing lists must not fail if a single model GUID cannot be resolved.
+        }
+        return "";
+    }
+
+    private static void ResolveIdentifierGuids(IEnumerable<TeklaIdentifierInfo> items)
+    {
+        TSM.Model? model = null;
+        foreach (var item in items)
+        {
+            if (item.Id == 0 || !string.IsNullOrEmpty(item.Guid)) continue;
+            try
+            {
+                model ??= GetConnectedModel();
+                var mo = model.SelectModelObject(new TS.Identifier(item.Id));
+                if (mo != null && mo.Identifier.GUID != Guid.Empty)
+                    item.Guid = mo.Identifier.GUID.ToString();
+            }
+            catch
+            {
+                return;
+            }
+        }
+    }
 
     private static string SafeGuid(TS.Identifier identifier)
     {

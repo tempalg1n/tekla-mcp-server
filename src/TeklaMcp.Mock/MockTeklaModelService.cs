@@ -1390,6 +1390,7 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
         var targets = FindDrawings(query, limit ?? 200).ToList();
         result.PlannedCount = targets.Count;
         result.DrawingPreview.AddRange(targets.Take(20));
+        var plannedOutputs = new List<string>();
         if (op == "print")
         {
             var options = printOptions ?? new DrawingPrintOptions();
@@ -1404,15 +1405,15 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
             foreach (var drawing in targets)
             {
                 var path = ResolveMockPrintOutput(drawing, options);
-                if (!string.IsNullOrWhiteSpace(path)) result.OutputFiles.Add(path);
+                if (!string.IsNullOrWhiteSpace(path)) plannedOutputs.Add(path);
             }
-            if (result.OutputFiles.Any(path => !System.IO.Path.IsPathRooted(path)))
+            if (plannedOutputs.Any(path => !System.IO.Path.IsPathRooted(path)))
             {
                 result.Message = "Every print output path must be absolute.";
                 return result;
             }
-            if (result.OutputFiles.Distinct(StringComparer.OrdinalIgnoreCase).Count() !=
-                result.OutputFiles.Count)
+            if (plannedOutputs.Distinct(StringComparer.OrdinalIgnoreCase).Count() !=
+                plannedOutputs.Count)
             {
                 result.Message =
                     "The output template resolves multiple drawings to the same file.";
@@ -1420,7 +1421,7 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
             }
             if (!options.Overwrite)
             {
-                var existing = result.OutputFiles.Where(System.IO.File.Exists).ToList();
+                var existing = plannedOutputs.Where(System.IO.File.Exists).ToList();
                 if (existing.Count > 0)
                 {
                     result.Message =
@@ -1430,7 +1431,11 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
                 }
             }
         }
-        if (!apply) return result;
+        if (!apply)
+        {
+            result.OutputFiles.AddRange(plannedOutputs);
+            return result;
+        }
         if (op == "print" && !string.IsNullOrWhiteSpace(_activeDrawingKey))
         {
             result.Message =
@@ -1491,6 +1496,8 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
                             "Output file already exists and overwrite=false: " + output);
                         continue;
                     }
+                    if (!string.IsNullOrWhiteSpace(output))
+                        result.OutputFiles.Add(output);
                     drawing.OutputDate = DateTime.UtcNow;
                     result.ModifiedCount++;
                     break;
@@ -1714,6 +1721,26 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
                 continue;
             }
             var points = (spec.Points ?? new List<Point3D>()).ToList();
+            var effectiveRadius = spec.Radius;
+            if (Eq(spec.Kind, "arc") && points.Count >= 3)
+            {
+                if (!DimensionMath.TryResolveDrawingArc(
+                        points[0], points[1], points[2], spec.ArcPointsMode,
+                        out var arcStart, out var arcEnd, out var arcCenter, out _, out var arcError))
+                {
+                    result.Errors.Add(arcError ?? "Invalid arc points.");
+                    continue;
+                }
+                if (string.Equals(DimensionMath.NormalizeArcPointsMode(spec.ArcPointsMode), "through", StringComparison.Ordinal))
+                {
+                    points = new List<Point3D> { arcStart, arcEnd, arcCenter };
+                    effectiveRadius = Math.Round(
+                        Math.Sqrt(
+                            (arcStart.X - arcCenter.X) * (arcStart.X - arcCenter.X) +
+                            (arcStart.Y - arcCenter.Y) * (arcStart.Y - arcCenter.Y)),
+                        3);
+                }
+            }
             if (Eq(spec.Kind, "radius_dimension") && points.Count >= 3)
             {
                 // Same ordering as the live backend (issue #27); the mock's points stand for view space.
@@ -1747,7 +1774,7 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
                 ModelGuid = spec.ModelGuid ?? "",
                 Text = spec.Text ?? "",
                 Points = points,
-                Radius = spec.Radius,
+                Radius = effectiveRadius,
                 Bulge = spec.Bulge,
                 Udas = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
                 {

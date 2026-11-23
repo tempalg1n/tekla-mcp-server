@@ -459,4 +459,21 @@ public class DrawingCapabilityTests
         Assert.Empty(model.FindDrawingObjects(byId));
         Assert.Equal(initialCount, model.FindDrawingObjects(new DrawingObjectQuery()).Count);
     }
+
+    [Fact]
+    public void Refused_print_apply_does_not_list_unwritten_output_files()
+    {
+        // Issue #49 F10: preview lists planned outputFiles, but a refused/failed apply must NOT report unwritten files.
+        var model = new MockTeklaModelService();
+        var outPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "tekla-mcp-test-{mark}.pdf");
+        var options = new DrawingPrintOptions { OutputType = "PDF", OutputFile = outPath };
+
+        var preview = model.OperateDrawings(new DrawingQuery(), "print", options, apply: false);
+        Assert.NotEmpty(preview.OutputFiles);
+
+        // Active drawing is still open, so apply=true refuses to print.
+        var refused = model.OperateDrawings(new DrawingQuery(), "print", options, apply: true);
+        Assert.Equal(0, refused.ModifiedCount);
+        Assert.Empty(refused.OutputFiles);
+    }
 }

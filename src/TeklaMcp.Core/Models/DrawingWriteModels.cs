@@ -176,6 +176,9 @@ public sealed class DrawingObjectSpec
     public string AttributeFile { get; set; } = "";
     [Description("Radius for a circle/arc when applicable.")]
     public double? Radius { get; set; }
+    [Description("For 3-point arcs: 'start_end_center' (default: start; end; center, matching Tekla Drawing.Arc) " +
+                 "or 'through' (three points ON the arc: start; mid; end — server computes center).")]
+    public string? ArcPointsMode { get; set; }
     [Description("Polyline/polygon/cloud bulge when applicable.")]
     public double? Bulge { get; set; }
     [Description("Object width when applicable.")]

@@ -29,16 +29,6 @@ public sealed partial class TeklaModelService
         var safeSpecs = (specs ?? new List<DrawingObjectSpec>())
             .Take(DrawingObjectBatchLimit).ToList();
         result.PlannedCount = safeSpecs.Count;
-        if (!apply)
-        {
-            foreach (var spec in safeSpecs)
-            {
-                var preview = PreviewDrawingObject(spec);
-                PreviewRadiusOrder(spec, preview, result);
-                result.ObjectPreview.Add(preview);
-            }
-            return result;
-        }
 
         try
         {
@@ -47,6 +37,17 @@ public sealed partial class TeklaModelService
             if (active == null)
             {
                 result.Message = "No active drawing.";
+                return result;
+            }
+            if (!apply)
+            {
+                foreach (var spec in safeSpecs)
+                {
+                    var preview = PreviewDrawingObject(spec);
+                    PreviewRadiusOrder(spec, preview, result);
+                    PreviewArcPoints(spec, preview, result);
+                    result.ObjectPreview.Add(preview);
+                }
                 return result;
             }
             var views = EnumerateViews(active);
@@ -90,6 +91,7 @@ public sealed partial class TeklaModelService
             result.ObjectPreview = createdRecords
                 .Select(record => MapDrawingObject(record, new DrawingObjectQuery()))
                 .ToList();
+            ResolveModelGuids(result.ObjectPreview);
         }
         catch (Exception ex)
         {
@@ -168,14 +170,49 @@ public sealed partial class TeklaModelService
                     active, "Tekla MCP: modify drawing objects", result);
             if (modified.Count > 0)
             {
-                // Read the edited objects back: the preview holds their state BEFORE the edit (a
-                // mark given new content came back with its old text, live Tekla 2021).
+                // Read the edited objects back fresh from the drawing database: Tekla 2026 can
+                // keep stale cached Mark.Attributes.Content on the original CLR instance even
+                // after Select() (issue #49). Re-query by object ID first, falling back to Select().
                 result.ObjectPreview.Clear();
-                foreach (var record in modified.Take(20))
+                var modifiedBatch = modified.Take(20).ToList();
+                var freshById = new Dictionary<string, DrawingObjectRecord>(StringComparer.Ordinal);
+                try
                 {
-                    try { record.Object.Select(); } catch { }
-                    result.ObjectPreview.Add(MapDrawingObject(record, effective));
+                    var idQuery = new DrawingObjectQuery();
+                    foreach (var record in modifiedBatch)
+                    {
+                        var id = GetDrawingIdentifier(record.Object);
+                        if (id.ID != 0 || id.ID2 != 0)
+                            idQuery.ObjectIds.Add(new TeklaIdentifierInfo { Id = id.ID, Id2 = id.ID2 });
+                    }
+                    if (idQuery.ObjectIds.Count > 0)
+                    {
+                        foreach (var fresh in GetDrawingObjectRecords(handler, active, idQuery, idQuery.ObjectIds.Count))
+                        {
+                            var fid = GetDrawingIdentifier(fresh.Object);
+                            freshById[fid.ID + ":" + fid.ID2] = fresh;
+                        }
+                    }
                 }
+                catch
+                {
+                    // Fall back to in-place Select() below.
+                }
+
+                foreach (var record in modifiedBatch)
+                {
+                    var id = GetDrawingIdentifier(record.Object);
+                    if (freshById.TryGetValue(id.ID + ":" + id.ID2, out var fresh))
+                    {
+                        result.ObjectPreview.Add(MapDrawingObject(fresh, effective));
+                    }
+                    else
+                    {
+                        try { record.Object.Select(); } catch { }
+                        result.ObjectPreview.Add(MapDrawingObject(record, effective));
+                    }
+                }
+                ResolveModelGuids(result.ObjectPreview);
             }
         }
         catch (Exception ex)
@@ -245,13 +282,20 @@ public sealed partial class TeklaModelService
         return result;
     }
 
-    private static DrawingObjectInfo PreviewDrawingObject(DrawingObjectSpec spec) =>
-        new DrawingObjectInfo
+    private static DrawingObjectInfo PreviewDrawingObject(DrawingObjectSpec spec)
+    {
+        var isSheet = spec.ViewIndex == -1 && !spec.ViewId.HasValue;
+        var space = string.IsNullOrWhiteSpace(spec.CoordinateSpace)
+            ? (isSheet ? "sheet" : "view")
+            : spec.CoordinateSpace!.Trim().ToLowerInvariant();
+        return new DrawingObjectInfo
         {
             Index = -1,
             ViewIndex = spec.ViewIndex,
             ViewId = spec.ViewId ?? 0,
             ViewId2 = spec.ViewId2 ?? 0,
+            ViewName = isSheet ? "(sheet)" : "",
+            CoordinateSpace = space,
             Type = NormalizeDrawingObjectKind(spec.Kind),
             ModelGuid = spec.ModelGuid ?? "",
             Text = spec.Text ?? "",
@@ -259,6 +303,7 @@ public sealed partial class TeklaModelService
             Radius = spec.Radius,
             Bulge = spec.Bulge,
         };
+    }
 
     private static string NormalizeDrawingObjectKind(string? kind)
     {
@@ -409,11 +454,25 @@ public sealed partial class TeklaModelService
             case "arc":
                 RequirePoints(points, 2, kind);
                 if (points.Count >= 3)
-                    return New(new TSD.Arc(
-                        target, points[0], points[1], points[2],
+                {
+                    if (!DimensionMath.TryResolveDrawingArc(
+                            ToDto(points[0]), ToDto(points[1]), ToDto(points[2]),
+                            spec.ArcPointsMode,
+                            out var arcStart, out var arcEnd, out var arcCenter, out var isLargeArc, out var arcError))
+                        throw new ArgumentException(arcError);
+                    var arc = new TSD.Arc(
+                        target, ToDrawingPoint(arcStart), ToDrawingPoint(arcEnd), ToDrawingPoint(arcCenter),
                         string.IsNullOrWhiteSpace(spec.AttributeFile)
                             ? new TSD.Arc.ArcAttributes()
-                            : new TSD.Arc.ArcAttributes(spec.AttributeFile)));
+                            : new TSD.Arc.ArcAttributes(spec.AttributeFile));
+                    if (string.Equals(DimensionMath.NormalizeArcPointsMode(spec.ArcPointsMode), "through", StringComparison.Ordinal))
+                    {
+                        var largeProp = arc.GetType().GetProperty("IsLargeArc");
+                        if (largeProp != null && largeProp.CanWrite)
+                            largeProp.SetValue(arc, isLargeArc, null);
+                    }
+                    return New(arc);
+                }
                 if (!spec.Radius.HasValue || spec.Radius.Value <= 0)
                     throw new ArgumentException("arc requires three points or two points + radius.");
                 return New(new TSD.Arc(
@@ -661,6 +720,33 @@ public sealed partial class TeklaModelService
         preview.Points = ordered.ToList();
         result.Warnings.Add("radius_dimension: points 1 and 3 will be swapped so that Tekla's clockwise arc " +
                             "from point 1 to point 3 passes through point 2.");
+    }
+
+    /// <summary>
+    /// Preview-time check/resolution for 3-point drawing arcs (issue #49 F13): validates
+    /// start/end/center equidistance or resolves the circumcenter in pointsMode='through'.
+    /// </summary>
+    private static void PreviewArcPoints(DrawingObjectSpec spec, DrawingObjectInfo preview, DrawingWriteResult result)
+    {
+        if (NormalizeDrawingObjectKind(spec.Kind) != "Arc" || preview.Points.Count < 3) return;
+        if ((spec.CoordinateSpace ?? "view").Trim().Equals("model", StringComparison.OrdinalIgnoreCase)) return;
+        if (!DimensionMath.TryResolveDrawingArc(
+                preview.Points[0], preview.Points[1], preview.Points[2],
+                spec.ArcPointsMode,
+                out var arcStart, out var arcEnd, out var arcCenter, out _, out var error))
+        {
+            result.Errors.Add(error ?? "Invalid arc points.");
+            return;
+        }
+        if (string.Equals(DimensionMath.NormalizeArcPointsMode(spec.ArcPointsMode), "through", StringComparison.Ordinal))
+        {
+            preview.Points = new List<Point3D> { arcStart, arcEnd, arcCenter };
+            preview.Radius = Math.Round(
+                Math.Sqrt(
+                    (arcStart.X - arcCenter.X) * (arcStart.X - arcCenter.X) +
+                    (arcStart.Y - arcCenter.Y) * (arcStart.Y - arcCenter.Y)),
+                3);
+        }
     }
 
     private static List<TSG.Point> TransformPoints(TSD.ViewBase target, DrawingObjectSpec spec)
