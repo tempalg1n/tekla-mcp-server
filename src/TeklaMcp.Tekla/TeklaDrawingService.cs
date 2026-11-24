@@ -41,12 +41,12 @@ public sealed partial class TeklaModelService
                 return result;
             }
 
-            var active = TryGetActiveDrawing(handler);
+            var active = handler.GetActiveDrawing();
             result.AnyDrawingOpen = active != null;
             if (active != null) result.ActiveDrawing = MapDrawing(active, active);
             result.UnsavedMcpWrites = active != null ? DrawingSaves.UnsavedWrites : 0;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!result.Connected)
         {
             result.Message = ErrorText.Flatten(ex);
         }
@@ -79,7 +79,7 @@ public sealed partial class TeklaModelService
                 if (rows.Count >= cap) break;
             }
         }
-        catch
+        catch (Exception ex) when (!ConnectionErrors.IsTeklaConnectionFailure(ex))
         {
             // Past the connection, enumeration stays best-effort (rows read so far).
         }
@@ -299,6 +299,7 @@ public sealed partial class TeklaModelService
     public DrawingWriteResult OpenDrawing(string keyOrMark, bool showDrawing, bool apply)
     {
         var result = NewDrawingWriteResult("open_drawing", apply);
+        bool? numberingUpToDate = null;
         try
         {
             var handler = GetDrawingHandler();
@@ -310,7 +311,7 @@ public sealed partial class TeklaModelService
             }
             result.PlannedCount = 1;
             result.DrawingPreview.Add(MapDrawing(drawing, TryGetActiveDrawing(handler)));
-            var numberingUpToDate = TryIsNumberingUpToDate();
+            numberingUpToDate = TryIsNumberingUpToDate();
             if (numberingUpToDate == false)
                 result.Warnings.Add(NumberingNotUpToDateWarning);
             if (!apply) return result;
@@ -339,7 +340,7 @@ public sealed partial class TeklaModelService
         catch (Exception ex)
         {
             var failure = DrawingFailure(result, ex);
-            if (TryIsNumberingUpToDate() == false &&
+            if (numberingUpToDate == false &&
                 failure.IndexOf("numbering", StringComparison.OrdinalIgnoreCase) < 0)
                 failure += " " + NumberingNotUpToDateHint;
             result.Message = failure;
@@ -463,6 +464,8 @@ public sealed partial class TeklaModelService
                     CommitDrawingChanges(
                         drawing, "Tekla MCP: create drawing", result);
                     // Map AFTER rename/commit so DrawingPreview carries the stored Name (issue #49).
+                    if (!drawing.Select())
+                        result.Warnings.Add("Tekla could not re-select the inserted drawing for read-back.");
                     var createdInfo = MapDrawing(drawing, null);
                     if (string.IsNullOrEmpty(createdInfo.AssociatedModelGuid) &&
                         !string.IsNullOrWhiteSpace(spec.ModelGuid))
@@ -810,6 +813,7 @@ public sealed partial class TeklaModelService
                         err.IndexOf("numbering", StringComparison.OrdinalIgnoreCase) < 0)
                         err += " " + NumberingNotUpToDateHint;
                     result.Errors.Add(DrawingLabel(drawing) + ": " + err);
+                    if (result.Outcome == WriteOutcome.Unknown) break;
                 }
             }
         }
@@ -846,7 +850,7 @@ public sealed partial class TeklaModelService
     private static TSD.Drawing? TryGetActiveDrawing(TSD.DrawingHandler handler)
     {
         try { return handler.GetActiveDrawing(); }
-        catch { return null; }
+        catch (Exception ex) when (!ConnectionErrors.IsTeklaConnectionFailure(ex)) { return null; }
     }
 
     private static List<TSD.Drawing> ResolveDrawings(
@@ -1096,7 +1100,7 @@ public sealed partial class TeklaModelService
         {
             return TSM.Operations.Operation.IsNumberingUpToDateAll();
         }
-        catch
+        catch (Exception ex) when (!ConnectionErrors.IsTeklaConnectionFailure(ex))
         {
             return null;
         }
@@ -1331,11 +1335,22 @@ public sealed partial class TeklaModelService
         bool ok;
         if (!string.IsNullOrWhiteSpace(outputFile))
         {
-            if (!options.Overwrite && System.IO.File.Exists(outputFile))
+            var previous = new System.IO.FileInfo(outputFile);
+            var existed = previous.Exists;
+            if (!options.Overwrite && existed)
                 throw new InvalidOperationException(
                     "Output file already exists and overwrite=false: " + outputFile);
+            var previousWrite = existed ? previous.LastWriteTimeUtc : DateTime.MinValue;
+            var previousLength = existed ? previous.Length : -1L;
             attributes.OutputFileName = outputFile;
             ok = handler.PrintDrawing(drawing, attributes, outputFile);
+            if (ok && attributes.OutputType == TSD.DotPrintOutputType.PDF &&
+                !WaitForPrintedPdf(outputFile, previousWrite, previousLength))
+            {
+                result.Outcome = WriteOutcome.Unknown;
+                throw new InvalidOperationException("Tekla accepted the print job, but no new complete PDF could " +
+                    "be verified at " + outputFile + ". Check the DPMPrinter log and the file before retrying.");
+            }
             if (ok && !result.OutputFiles.Contains(outputFile))
                 result.OutputFiles.Add(outputFile);
         }
@@ -1344,6 +1359,17 @@ public sealed partial class TeklaModelService
             ok = handler.PrintDrawing(drawing, attributes);
         }
         if (!ok) throw new InvalidOperationException("Tekla rejected PrintDrawing().");
+    }
+
+    private static bool WaitForPrintedPdf(string path, DateTime previousWrite, long previousLength)
+    {
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        do
+        {
+            if (DrawingPdfOutput.IsNewPdf(path, previousWrite, previousLength)) return true;
+            System.Threading.Thread.Sleep(100);
+        } while (timer.Elapsed < TimeSpan.FromSeconds(2));
+        return DrawingPdfOutput.IsNewPdf(path, previousWrite, previousLength);
     }
 
     private static string ResolvePrintOutput(TSD.Drawing drawing, DrawingPrintOptions options)

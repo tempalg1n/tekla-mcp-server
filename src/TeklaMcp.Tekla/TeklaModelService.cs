@@ -413,19 +413,12 @@ public sealed partial class TeklaModelService : ITeklaModelService
         var model = GetConnectedModel();
         if (!Guid.TryParse(guid, out var g)) return null;
 
-        try
+        return InGlobalWorkPlane(model, () =>
         {
-            return InGlobalWorkPlane(model, () =>
-            {
-                var identifier = new global::Tekla.Structures.Identifier(g);
-                var mo = model.SelectModelObject(identifier);
-                return mo is null ? null : Map(mo);
-            });
-        }
-        catch
-        {
-            return null;
-        }
+            var identifier = new global::Tekla.Structures.Identifier(g);
+            var mo = model.SelectModelObject(identifier);
+            return mo is null ? null : Map(mo);
+        });
     }
 
     public IReadOnlyList<ModelObjectInfo> GetSelectedObjects()
@@ -1412,27 +1405,40 @@ public sealed partial class TeklaModelService : ITeklaModelService
         return Stamp(result, progress);
     }
 
-    public IReadOnlyList<ComponentInfo> GetConnections(string partGuid)
+    public IReadOnlyList<ComponentInfo> GetConnections(string partGuid, bool includeChildren = true)
     {
         var result = new List<ComponentInfo>();
-        try
-        {
-            var model = GetConnectedModel();
-            var part = TrySelectObjectByGuid(model, partGuid) as TSM.Part;
-            if (part == null) return result;
+        var model = GetConnectedModel();
+        var part = TrySelectObjectByGuid(model, partGuid) as TSM.Part;
+        if (part == null) return result;
 
-            var components = part.GetComponents();
-            while (components.MoveNext())
-            {
-                if (components.Current is TSM.BaseComponent component)
-                    result.Add(MapComponent(component, includeChildren: true));
-            }
-        }
-        catch
+        var components = part.GetComponents();
+        while (components.MoveNext())
         {
-            // "Nothing found" and per-component remoting failures degrade to an empty list.
+            if (components.Current is TSM.BaseComponent component)
+                result.Add(MapComponent(component, includeChildren));
         }
         return result;
+    }
+
+    public void ReadConnectionChildren(IReadOnlyList<ComponentInfo> components)
+    {
+        if (components.Count == 0) return;
+        var model = GetConnectedModel();
+        foreach (var info in components)
+        {
+            var identifier = Guid.TryParse(info.Guid, out var guid) && guid != Guid.Empty
+                ? new TS.Identifier(guid) : new TS.Identifier(info.Id);
+            try
+            {
+                if (model.SelectModelObject(identifier) is TSM.BaseComponent component)
+                    ReadComponentChildren(component, info);
+            }
+            catch (Exception ex) when (!ConnectionErrors.IsTeklaConnectionFailure(ex))
+            {
+                // A component can disappear between filtering and enrichment.
+            }
+        }
     }
 
     public WriteResult CreateConnections(IReadOnlyList<ConnectionSpec> specs, bool apply)
@@ -2177,7 +2183,7 @@ public sealed partial class TeklaModelService : ITeklaModelService
             info.ChildCount = count;
             info.ChildTypes = types.ToList();
         }
-        catch
+        catch (Exception ex) when (!ConnectionErrors.IsTeklaConnectionFailure(ex))
         {
             // Best-effort: leave ChildCount/ChildTypes null rather than reporting a misleading empty list.
         }
@@ -2196,9 +2202,11 @@ public sealed partial class TeklaModelService : ITeklaModelService
         };
         var attributes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
+        TSM.ReferenceModel? referenceModel = null;
+        TeklaMcp.Core.Ifc.ReferencePlacementTransform? transform = null;
         try
         {
-            var referenceModel = reference.GetReferenceModel();
+            referenceModel = reference.GetReferenceModel();
             if (referenceModel != null)
             {
                 info.ReferenceModelFile = referenceModel.Filename ?? "";
@@ -2206,7 +2214,10 @@ public sealed partial class TeklaModelService : ITeklaModelService
                 info.ReferenceModelTitle =
                     titleProperty?.GetValue(referenceModel, null) as string ??
                     System.IO.Path.GetFileNameWithoutExtension(info.ReferenceModelFile) ?? "";
-                info.OverlayTransform = BuildOverlayTransform(referenceModel).ToDto();
+                transform = BuildOverlayTransform(referenceModel);
+                info.OverlayTransform = transform.ToDto();
+                if (!string.IsNullOrWhiteSpace(transform.Warning))
+                    info.Message = AppendMessage(info.Message, transform.Warning!);
             }
         }
         catch (Exception ex)
@@ -2350,7 +2361,8 @@ public sealed partial class TeklaModelService : ITeklaModelService
         // Field report: the internal face query fails for IFC overlay objects while the IFC
         // file itself carries correct placements. Parse the file directly — placement origin +
         // axes (and OverallWidth/Height) are enough to place фахверк members around openings.
-        TryFillFromIfcFile(reference, info, modelPath);
+        if (referenceModel != null && transform != null)
+            TryFillFromIfcFile(referenceModel, transform, info, modelPath);
 
         info.Attributes = new Dictionary<string, string>(attributes);
         return info;
@@ -2363,16 +2375,14 @@ public sealed partial class TeklaModelService : ITeklaModelService
     /// exact face geometry is available.
     /// </summary>
     private static void TryFillFromIfcFile(
-        TSM.ReferenceModelObject reference,
+        TSM.ReferenceModel referenceModel,
+        TeklaMcp.Core.Ifc.ReferencePlacementTransform transform,
         ReferenceGeometryInfo info,
         string modelPath)
     {
         if (string.IsNullOrWhiteSpace(info.ExternalGuid)) return;
         try
         {
-            var referenceModel = reference.GetReferenceModel();
-            if (referenceModel is null) return;
-
             var paths = ResolveReferenceFiles(referenceModel, modelPath);
             if (paths.Count == 0)
             {
@@ -2400,15 +2410,6 @@ public sealed partial class TeklaModelService : ITeklaModelService
                     info.Message, "IFC fallback: " + string.Join(" ", errors.Distinct()));
                 return;
             }
-
-            // Insertion transform of the overlay (issue #44): Tekla UI rotations live in
-            // ReferenceModel.Rotation3D while scalar Rotation stays 0. Core's
-            // ReferencePlacementTransform honors Rotation3D, falls back to Rotation, and warns
-            // whenever the two disagree.
-            var transform = BuildOverlayTransform(referenceModel);
-            info.OverlayTransform = transform.ToDto();
-            if (!string.IsNullOrWhiteSpace(transform.Warning))
-                info.Message = AppendMessage(info.Message, "IFC fallback: " + transform.Warning);
 
             var scale = transform.Scale;
             var basePoint = ReadOptionalGuid(referenceModel, "BasePointGuid");
@@ -3224,7 +3225,7 @@ public sealed partial class TeklaModelService : ITeklaModelService
             var identifier = new global::Tekla.Structures.Identifier(parsed);
             return model.SelectModelObject(identifier);
         }
-        catch
+        catch (Exception ex) when (!ConnectionErrors.IsTeklaConnectionFailure(ex))
         {
             return null;
         }

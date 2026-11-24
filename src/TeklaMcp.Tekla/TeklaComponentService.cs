@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Linq;
 using TeklaMcp.Core;
 using TeklaMcp.Core.Models;
+using TSC = Tekla.Structures.Catalogs;
 using TSM = Tekla.Structures.Model;
 
 namespace TeklaMcp.Tekla;
@@ -44,12 +45,16 @@ public sealed partial class TeklaModelService
                 foreach (var spec in specs)
                 {
                     result.PlannedCount++;
+                    var insertingWithPositions = false;
                     try
                     {
                         var errors = ComponentSpecs.Validate(spec);
                         if (errors.Count > 0) throw new InvalidOperationException(string.Join(" ", errors));
 
                         var kind = ComponentSpecs.NormalizeKind(spec.Kind);
+                        if (kind == "system" && IsCatalogDetail(ComponentNumber(spec)))
+                            throw new InvalidOperationException(
+                                "The catalog classifies #" + spec.Number + " as a detail. Use kind='detail' with inputs [object, point].");
                         if (kind == "detail")
                         {
                             var (primary, refPoint) = BuildDetailInputs(model, spec);
@@ -65,7 +70,7 @@ public sealed partial class TeklaModelService
                             if (result.ComponentPreview.Count < 20) result.ComponentPreview.Add(detailPreview);
                             if (!apply) continue;
 
-                            // TODO(windows): live-verify TSM.Detail insert/readback with system details (e.g. 1004 Base plate, issue #49 F9).
+                            // Base plate 1004 uses Detail on Tekla 2026 SP5 (issue #49 F9).
                             var detail = new TSM.Detail { Name = spec.Name ?? "", Number = detailNumber };
                             if (!detail.SetPrimaryObject(primary))
                                 throw new InvalidOperationException("Tekla rejected the detail primary object.");
@@ -110,6 +115,8 @@ public sealed partial class TeklaModelService
                             SetComponentAttribute(component, attribute);
 
                         progress.BeginWrite();
+                        // A refused Component.Insert() can leave a control point in the model (2026 SP5).
+                        insertingWithPositions = spec.Inputs.Any(item => ComponentSpecs.NormalizeInputType(item.Type) != "object");
                         if (!component.Insert())
                         {
                             var systemHint = kind == "system"
@@ -121,6 +128,7 @@ public sealed partial class TeklaModelService
                                 "Tekla rejected the component insert (" + DescribeComponentSpec(spec) + "). Check the name, the " +
                                 "input order the component expects and the attribute types." + systemHint);
                         }
+                        insertingWithPositions = false;
                         result.CreatedCount++;
                         result.CreatedIds.Add(component.Identifier.ID);
                         component.SetUserProperty("MCP_ORIGIN", "mcp:create_component");
@@ -128,8 +136,14 @@ public sealed partial class TeklaModelService
                     }
                     catch (Exception exItem)
                     {
-                        progress.ItemFailed(exItem);
-                        result.Errors.Add(DescribeComponentSpec(spec) + ": " + ErrorText.Flatten(exItem));
+                        var error = DescribeComponentSpec(spec) + ": " + ErrorText.Flatten(exItem);
+                        if (insertingWithPositions)
+                        {
+                            progress.Fail(exItem);
+                            error += " Inspect control points at the supplied positions before retrying the component insert.";
+                        }
+                        else progress.ItemFailed(exItem);
+                        result.Errors.Add(error);
                     }
                 }
                 return true;
@@ -167,6 +181,20 @@ public sealed partial class TeklaModelService
         if (!string.IsNullOrWhiteSpace(spec.Name)) return spec.Name!.Trim();
         if (spec.Number.HasValue) return "#" + spec.Number.Value.ToString(CultureInfo.InvariantCulture);
         return ComponentSpecs.NormalizeKind(spec.Kind);
+    }
+
+    private static bool IsCatalogDetail(int number)
+    {
+        try
+        {
+            var item = new TSC.ComponentItem();
+            return item.Select("", number) && item.Type == TSC.ComponentItem.ComponentTypeEnum.DETAIL;
+        }
+        catch (Exception ex) when (!ConnectionErrors.IsTeklaConnectionFailure(ex))
+        {
+            // An environment can supply a working component that its catalog cannot describe.
+            return false;
+        }
     }
 
     private static (TSM.ModelObject Primary, global::Tekla.Structures.Geometry3d.Point ReferencePoint) BuildDetailInputs(
@@ -260,7 +288,9 @@ public sealed partial class TeklaModelService
                 var guid = info.Guid;
                 if (!string.IsNullOrWhiteSpace(guid)) result.CreatedGuids.Add(guid);
 
-                if ((info.ChildCount ?? 0) == 0)
+                if (!info.ChildCount.HasValue)
+                    result.Errors.Add($"Component id {info.Id}: children could not be read after insert.");
+                else if (info.ChildCount == 0)
                     result.Errors.Add(
                         $"Component {info.Name} (#{info.Number}, id {info.Id}) was inserted but created no objects — its Run " +
                         "probably failed (wrong input order/types, missing attribute). Check Tekla's session log, " +

@@ -25,7 +25,10 @@ public static class DrawingQueryTools
     [Description("Return the currently open drawing, or { open: false, message } when the drawing editor is closed.")]
     public static object GetActiveDrawing(ITeklaModelService model)
     {
-        var active = model.GetDrawingStatus().ActiveDrawing;
+        var status = model.GetDrawingStatus();
+        if (!status.Connected)
+            throw new McpException(status.Message ?? "Drawing API is not connected.");
+        var active = status.ActiveDrawing;
         return active != null
             ? (object)active
             : new

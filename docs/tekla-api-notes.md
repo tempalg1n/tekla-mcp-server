@@ -1,12 +1,12 @@
 # Tekla Open API notes
 
 Technical reference for Tekla Open API usage in this project, and the ledger of which calls in
-`src/TeklaMcp.Tekla/` have been verified on a live Tekla. State as of **v0.8.0 (2026-09-30)**.
+`src/TeklaMcp.Tekla/` have been verified on a live Tekla. Updated for **v0.9.1 (2026-11-24)**.
 
 How to read a status: "verified live" always names the Tekla version (and usually the model and
 date) it was seen on; "compiles 2021–2026" means signature-checked against all six NuGet builds and
 nothing more; ⚠️ / `TODO(windows)` marks behavior nobody has watched on a live Tekla yet. The
-consolidated to-do list is [Live validation still pending](#live-validation-still-pending-as-of-v080)
+consolidated to-do list is [Live validation still pending](#live-validation-still-pending)
 at the end.
 
 Official documentation: https://developer.tekla.com/doc/tekla-structures/2026/tekla-structures-64304
@@ -257,11 +257,11 @@ analytics, writes, connections, scripts, reference geometry) and the partials
 | Write-path warm-up | `RuntimeHelpers.RunClassConstructor(typeof(ModuleManager))` right after the first successful connection | v0.7.0 field-report fix; `apply=true` writes have worked live on Tekla 2023 since (connections, 2026-07-27), but the field report's scenario is still on the [pending list](#live-validation-still-pending-as-of-v080) (SESSIONNAME item) |
 | Model info | `model.GetInfo()` → `ModelInfo.ModelName`, `ModelPath` | Verified |
 | Write target (v0.8.0) | `GetInfo()` model name/path + the Tekla PID from the channel suffix (`…-Console-<PID>:…`) or from the only running `TeklaStructures.exe` whose file major version equals the build (`Process.MainModule.FileVersionInfo`, not an Open API call) | `GetInfo()` verified; the PID resolution is unit-tested in Core only. ⚠️ The `-<PID>` suffix of a second same-version instance is from code reading, not seen with two live instances (backlog §2) |
-| Components with input | `new Component(ComponentInput)` with `AddInputObject` / `AddOneInputPosition` / `AddTwoInputPositions` / `AddInputPolygon(Polygon)`, plus `new Detail()` (`SetPrimaryObject` + `SetReferencePoint`, `kind='detail'` in v0.9.1 for single-part system/custom details like `1004`), `Number` = `PLUGIN_OBJECT_NUMBER` / `CUSTOM_OBJECT_NUMBER` / system number, `LoadAttributesFromFile`, `SetAttribute(name, string/int/double)`, `Insert()`, `MCP_ORIGIN`; a `CommitChanges()` before (fresh input parts) and after; read-back `Select()` + `GetChildren()` (zero children = error) | Compiles 2021–2026. ✅ Plugins verified live on Tekla 2026 (#49: `LayoutPointPlugin` childCount=3, `CapPlateDetail` childCount=7); `Component` rejects system details/connections (use `kind='detail'` for `Detail` and `tekla_create_connection` for `Connection`). TODO(windows) live: verify `kind='detail'` with Base plate `1004`. |
+| Components with input | `new Component(ComponentInput)` with `AddInputObject` / `AddOneInputPosition` / `AddTwoInputPositions` / `AddInputPolygon(Polygon)`, plus `new Detail()` (`SetPrimaryObject` + `SetReferencePoint`, `kind='detail'` in v0.9.1 for single-part system/custom details like `1004`), `Number` = `PLUGIN_OBJECT_NUMBER` / `CUSTOM_OBJECT_NUMBER` / system number, `LoadAttributesFromFile`, `SetAttribute(name, string/int/double)`, `Insert()`, `MCP_ORIGIN`; a `CommitChanges()` before (fresh input parts) and after; read-back `Select()` + `GetChildren()` (zero children = error) | Compiles 2021–2026. ✅ Plugins verified live on Tekla 2026 (#49: `LayoutPointPlugin` childCount=3, `CapPlateDetail` childCount=7); `Component` rejects system details/connections (use `kind='detail'` for `Detail` and `tekla_create_connection` for `Connection`). Base plate `1004` inserted as `Detail` with 117 children on 2026 SP5 (2026-11-23). |
 | Save / open model | `new ModelHandler()`: `IsModelSaved()`, `Save(comment, user)`, `IsModelAutoSaved(folder)`, `Open(folder, openAutoSaved)` — Open DISCARDS unsaved changes (API doc); outcome read back from `new Model().GetInfo().ModelPath`, a third model = `unknown` | Compiles 2021–2026; TODO(windows) live: whether a Tekla dialog (locked model, version upgrade) blocks `Open()` |
 | Part solids | `Part.GetSolid(SolidCreationTypeEnum)` (all 7 values exist in 2021) → `MinimumPoint`/`MaximumPoint`, `GetFaceEnumerator()` → `Face.Normal`, `Face.OriginPartId`, `GetLoopEnumerator()` → `Loop.GetVertexEnumerator()`; all "in the current plane" → read inside `InGlobalWorkPlane`; vertices read lazily, so the caps also stop the remoting reads | Compiles 2021–2026. ⚠️ **Tekla 2026 field report (#49 F4):** in `NORMAL` and `RAW` modes `Face.OriginPartId` returned stale/unrelated part IDs (including an ID of a previously deleted beam); `HIGH_ACCURACY` returned the right ID once — warned in `tekla_get_part_solid` description. |
 | Advanced options | `TeklaStructuresSettings.GetAdvancedOption(name, ref string)`, then the `bool`/`int`/`double` overloads only if the string call answered false; `GetAdvancedOptionPaths(name, out List<string>, InvalidPathCallback)` for `asPaths` | ✅ run live on Tekla 2023 (2026-09-30): an unknown option answers `true` with `""`, so an empty value is reported `found=false` ("unset or unknown"). ⚠️ No live record for `asPaths` or the typed fallbacks. The file's header comment still says "compile only" — stale |
-| Catalogs | `new CatalogHandler()` + `GetConnectionStatus()`; `GetLibraryProfileItems` / `GetParametricProfileItems` (`ProfileItemEnumerator.SelectInstances` = `details`), `GetMaterialItems`, `GetComponentItems`, `GetUserPropertyItems([CatalogObjectTypeEnum])`; `UserPropertyItem.GetLabel()` / `GetObjectTypes(ref List)` | Compiles 2021–2026. `GetMaterialItems()` has run live on Tekla 2023 (the reconnect probes, including first use after a client swap); `tekla_list_catalog` itself has no live run recorded. TODO(windows): whether UDA-definition items come fully selected for `details=true` (`UserPropertyItem.Select()` exists if not). Own Catalogs channel — reached only after `GetConnectedModel()` |
+| Catalogs | `new CatalogHandler()` + `GetConnectionStatus()`; `GetLibraryProfileItems` / `GetParametricProfileItems` (`ProfileItemEnumerator.SelectInstances` = `details`), `GetMaterialItems`, `GetComponentItems`, `GetUserPropertyItems([CatalogObjectTypeEnum])`; `UserPropertyItem.GetLabel()` / `GetObjectTypes(ref List)` | Compiles 2021–2026. `GetMaterialItems()` has run live on Tekla 2023 (the reconnect probes, including first use after a client swap); the component, material and profile listing tools ran on Tekla 2026 SP5 (2026-11-23). TODO(windows): whether UDA-definition items come fully selected for `details=true` (`UserPropertyItem.Select()` exists if not). Own Catalogs channel — reached only after `GetConnectedModel()` |
 | API reference source | no remoting: the Open API DLLs (`ApiReference.CoreAssemblyNames`) looked up across the resolver's folders (`TeklaAssemblyResolver.ProbeDirectories` — on 2026 `Tekla.Structures.dll` is only in `bin\Net48Runtime`, issue #17), cache key `tekla-<FileVersion of Tekla.Structures.Model.dll>-r<FormatVersion>`, XML docs from the same folders, dependencies also from the API folder's parent (2021: `nt\bin` next to `nt\bin\plugins`); the status warns when the Model, Drawing or Geometry3d pages are missing | ✅ verified in a net48 server against Tekla 2021 (1 740 types, ~7 s; regenerated as r3 in 8 s on 2026-10-01); a code comment records ~6 s on a 2023 install for an earlier, shorter assembly list. ⚠️ A 2026 reference generated by v0.8.0 (r2) lacks Tekla.Structures and still said "ready" — r3 regenerates it; not seen on 2024+ |
 | Enumeration | `GetModelObjectSelector().GetAllObjects()` | Verified; ~50 s on a ~400k-object model before any property is read — scans prefer the part-type chain |
 | Enumeration setup | `ModelObjectEnumerator.AutoFetch = true`, set once per process (static, applies to every enumerator) | Verified in use. The API doc says objects are fetched when the enumerator is CREATED, and that changing the `TransformationPlane` afterwards needs a re-select to refresh values — so enumerators that read coordinates are created inside `InGlobalWorkPlane`. Cost of that creation-time fetch: backlog §7 |
@@ -800,37 +800,50 @@ while a different Tekla runs — is now caught by `TeklaAssemblyResolver.EnsureV
 (called per operation from `EnsureTeklaReady`): the tools fail fast with the "wrong build for
 this Tekla version" message instead of failing cryptically on the remoting channel.
 
-## Live validation still pending (as of v0.8.0)
+## Windows verification of v0.9.1
 
-What a Windows session with Tekla should run next. Every item compiles against all six Tekla
-packages and passes the mock-only test suite; none of it has been watched on a live Tekla. The
-⚠️ / `TODO(windows)` marks in the tables above are the complete record — this list collects the
-ones that matter for a release. Keep it in sync with the CHANGELOG's "Known limitations" and
-[docs/backlog.md](backlog.md).
+Tested on 2026-11-23 using Tekla Structures 2026 SP5, Open API 2026.0.64612.0,
+and the net48 server built against NuGet 2026.0.3.
 
-**Tekla versions**
+- A frame of six columns and seven beams yielded 13 sampled parts out of 20 requested,
+  `truncated=false`, 13 objects with weight and 2709.21 kg total. QA found all 13
+  unnumbered marks. The HEA300 column was centered on its insertion point.
+  Material preview showed S235JR while a separate read still showed S355J2. Apply verified S235JR.
+- The 1004 catalog item supplied `Base plate (1004)` via its UI name. End plate 144
+  returned 10 children and Base plate 1004 returned 117 through `Detail`. Both list and find
+  returned child types and both objects carried `MCP_ORIGIN`.
+- Missing GUID and closed-editor reads returned explicit status objects. Script checks hid the
+  41 references on success, included them on request and on compile errors, and distinguished
+  collection insertion from Tekla, delegate and unresolved calls. A malformed script retained
+  the mutation diagnostic after the fix.
+- An unnumbered drawing retained its requested name and model GUID. Update refused stale
+  numbering. After numbering, title, mark content and model GUIDs were available on read-back.
+  A closed editor yielded `No active drawing.` and a sheet text preview used sheet coordinates.
+- The three-point through arc returned radius 1300 mm and center (500, -1600). The 2026
+  editor rendered the complementary segment on the original patch. After adapting the native
+  endpoints and `IsLargeArc`, captures of two sheet arcs showed the requested minor and major
+  sweeps. Other Tekla versions still need visual verification.
+- An up-to-date closed drawing returned `true` from `PrintDrawing` without creating the
+  requested PDF on this installation. The server now checks the target for a changed file
+  with PDF header and end marker. An unconfirmed print reports `unknown` and omits its path
+  from `outputFiles`. A successful live PDF export remains outstanding.
+- On 2026-11-24 a positional `Component.Insert()` for 1004 with `kind='system'` returned
+  false and left an orphan `ControlPoint` with an empty GUID at the input coordinates. The
+  preview left the point count unchanged. `ComponentItem.Select("", 1004)` reported
+  `DETAIL`, allowing the server to refuse this combination before insertion. Other failed
+  positional component inserts report an uncertain outcome.
 
-- **Tekla 2024, 2025 and 2026** are built but have never been run by the maintainers (no install).
-  Their Trimble.Remoting side — no connection guard, no reconnect, `TEKLA_MCP_CHANNEL` exact names —
-  comes from decompiled assemblies only (backlog §3). The only field evidence is issue #15
-  (Tekla 2025); nothing in v0.8.0 has been confirmed there yet.
+## Live validation still pending
 
-**New in v0.9.1 (pending live Windows verification)**
+The following checks require additional Tekla environments or test models. See the tables
+above and [the backlog](backlog.md) for version-specific coverage.
 
-- **`ReferenceModel.Rotation3D` & `BOUNDING_BOX_*`** (#44): verified on Tekla 2026 that UI rotations
-  live in `Rotation3D` while scalar `Rotation` stays `0`, and that `GetReportProperty("BOUNDING_BOX_*")`
-  returns world AABBs on `ReferenceModelObject`. Verify the transformed IFC placements and
-  `aabbSource='tekla-report-bbox'` on a rotated overlay on Windows.
-- **`tekla_create_component` `kind='detail'`** (#49 F9): `Tekla.Structures.Model.Detail` (`SetPrimaryObject`
-  + `SetReferencePoint`, e.g. Base plate `1004`) — verify live insert + child read-back.
-- **`tekla_create_drawing_arc` `pointsMode='through'`** (#49 F13): Tekla's 3-point `Drawing.Arc`
-  constructor takes `(StartPoint, EndPoint, CenterPoint)`; `IsLargeArc` exists in 2026 but not 2021
-  and is set reflectively when writable. Verify both `start_end_center` and `through` live.
-- **Un-numbered drawing guards & PDF `outputFiles`** (#49 F1, F10): verify `update_drawings`
-  refusal when `IsNumberingUpToDateAll=false`, and that failed PDF prints keep `outputFiles=[]`.
-- **Columns (`BeamTypeEnum.COLUMN`)**, **connection `childCount`/`childTypes`**, **component catalog
-  `UIName` fallback** (#49 F6, F8), and **drawing read-backs** (`create_drawing`, `modify_drawings`,
-  `get_drawing_model_objects`, `modify_drawing_objects` mark content) on live Tekla.
+- Tekla 2024 and 2025 still need local runtime verification. Restart recovery for Tekla
+  2024–2026 also remains open. Issue #15 provides field evidence for 2025.
+- **IFC on v0.9.1 (#44, #45).** Earlier field evidence located the UI rotation in
+  `Rotation3D` and world bounds in `BOUNDING_BOX_*`. Verify transformed placements and
+  report AABBs against a rotated overlay, then measure the five-second selective export and
+  resume its cursor on a large overlay. The scratch model contained no IFC reference.
 
 **New in v0.8.0**
 
@@ -844,8 +857,7 @@ ones that matter for a release. Keep it in sync with the CHANGELOG's "Known limi
 - **`tekla_create_component` with a real plugin**: does Run happen inside `Insert()` or at
   `CommitChanges()`, attribute types — backlog §5.
 - **`tekla_list_catalog` UDA definitions with `details=true`** (do the items need `Select()`) —
-  backlog §5. The other catalogs have no recorded tool run either (only `GetMaterialItems()` ran,
-  during the reconnect probes).
+  backlog §5. The component, material and profile catalogs were queried on 2026 SP5.
 - The **`view` block of `tekla_get_part_curve_geometry`**: never run with a drawing open; check it
   on a rotated single-part drawing against `coordinateSpace=model` points.
 - **`tekla_export_reference_objects_file`**: `includeFaceAabb=true` froze Tekla 2021 across an IFC
@@ -853,9 +865,8 @@ ones that matter for a release. Keep it in sync with the CHANGELOG's "Known limi
 - **`tekla_capture_view` side effects**: camera `Modify()` (rotate + restore),
   `ZoomToBoundingBox`, temporary colours/ghosting, `DrawText` numbers and their clean-up — only the
   plain active-view capture is verified (Tekla 2023), and only at 100 % display scaling.
-- **`tekla_set_udas_from_file` with `apply=true`** (conflicting records, see the table), and the
-  tools with no live run recorded: the paged analytics, `tekla_discover_udas`,
-  `tekla_find_connections`.
+- **`tekla_set_udas_from_file` with `apply=true`** (conflicting records, see the table)
+  and multi-page analytics on large models.
 - **Grids**: an irregular plain X/Y spacing string (the live grids used only `n*step` repeats).
 - **Unfiltered count cost** (`GetSize()` took ~20 s on model 3219) — backlog §7.
 

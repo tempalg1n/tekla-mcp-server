@@ -264,6 +264,7 @@ public class ScriptPolicyTests
     [InlineData("var rm = new ReferenceModel(); rm.RefreshFile();", "RefreshFile")]
     [InlineData("System.Action Insert = () => { }; Insert();", "Insert")]
     [InlineData("System.ICloneable c = \"x\"; c.Clone();", "Clone")]
+    [InlineData("var l = new System.Collections.Generic.List<string>(); l.Insert(0, \"x\"); return ( ;", "Insert")]
     public void Semantic_refinement_keeps_tekla_unresolved_delegate_and_icloneable_calls(string code, string expected)
     {
         var script = ScriptEngine.Create(code, ScriptEngine.BuildReferences());

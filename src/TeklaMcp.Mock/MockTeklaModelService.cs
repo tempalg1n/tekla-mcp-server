@@ -796,11 +796,16 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
         return result;
     }
 
-    public IReadOnlyList<ComponentInfo> GetConnections(string partGuid) =>
+    public IReadOnlyList<ComponentInfo> GetConnections(string partGuid, bool includeChildren = true) =>
         _components
             .Where(c => Eq(c.PrimaryGuid, partGuid) ||
                         c.SecondaryGuids.Any(g => Eq(g, partGuid)))
             .ToList();
+
+    public void ReadConnectionChildren(IReadOnlyList<ComponentInfo> components)
+    {
+        // Mock component rows already hold their child summary in memory.
+    }
 
     public WriteResult CreateConnections(IReadOnlyList<ConnectionSpec> specs, bool apply)
     {
@@ -1685,6 +1690,8 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
         if (string.IsNullOrWhiteSpace(_activeDrawingKey))
         {
             result.Message = "No active drawing.";
+            result.Errors.Add(result.Message);
+            result.Outcome = WriteOutcome.NotWritten;
             return result;
         }
         var safe = (specs ?? new List<DrawingObjectSpec>()).Take(200).ToList();

@@ -88,7 +88,7 @@ public static class ModelConnectionTools
             if (!CenterInBox(part, min, max)) continue;
             scanned++;
 
-            foreach (var component in model.GetConnections(part.Guid))
+            foreach (var component in model.GetConnections(part.Guid, includeChildren: false))
             {
                 var key = string.IsNullOrWhiteSpace(component.Guid)
                     ? "id:" + component.Id
@@ -106,6 +106,7 @@ public static class ModelConnectionTools
         }
 
         var returned = found.Take(Math.Max(0, limit)).ToList();
+        model.ReadConnectionChildren(returned);
         return new ConnectionSearchResult
         {
             Backend = SafeBackend(model),

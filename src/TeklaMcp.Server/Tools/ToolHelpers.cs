@@ -262,7 +262,10 @@ internal static class ToolHelpers
         throw new ModelContextProtocol.McpException(
             "apply=true failed: nothing was written (drawing operation '" + result.Operation +
             "', planned " + result.PlannedCount + "). " +
-            Summarize(result.Errors, result.Message));
+            Summarize(result.Errors, result.Message) +
+            (result.Operation == "print_drawings"
+                ? " Result: " + System.Text.Json.JsonSerializer.Serialize(result, ResultJson)
+                : ""));
     }
 
     private static readonly System.Text.Json.JsonSerializerOptions ResultJson =
@@ -278,6 +281,10 @@ internal static class ToolHelpers
         string json;
         try { json = System.Text.Json.JsonSerializer.Serialize(result, result.GetType(), ResultJson); }
         catch (Exception ex) { json = "(result not serializable: " + ex.Message + ")"; }
+        if (operation == "print_drawings")
+            throw new ModelContextProtocol.McpException(
+                "apply=true outcome UNKNOWN (print_drawings). Check the PDF at the requested path " +
+                "and the DPMPrinter log before retrying. Result: " + json);
         throw new ModelContextProtocol.McpException(
             "apply=true outcome UNKNOWN (operation '" + operation + "'): the call failed after writing " +
             "began, and Tekla does not roll back — the model may hold some, all or none of these changes. " +

@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Patch release `v0.9.1` (pending live Windows/Tekla verification) addressing the Tekla 2026 field
+Patch release `v0.9.1` addressing the Tekla 2026 field
 reports ([#44](https://github.com/tempalg1n/tekla-mcp-server/issues/44)–[#46](https://github.com/tempalg1n/tekla-mcp-server/issues/46),
 [#49](https://github.com/tempalg1n/tekla-mcp-server/issues/49)) and minor ergonomics from
 [#25](https://github.com/tempalg1n/tekla-mcp-server/issues/25). No new tools added (120 in total).
@@ -29,6 +29,14 @@ reports ([#44](https://github.com/tempalg1n/tekla-mcp-server/issues/44)–[#46](
   defaults to `false` on successful checks to save context; always included on compile failure).
 
 ### Fixed
+
+- Windows testing on Tekla 2026 SP5 corrected the visible sweep of three-point drawing arcs
+  and the closed-editor creation preview. PDF export checks for a fresh file after Tekla
+  accepts the job and reports an unconfirmed output as `unknown`.
+- Syntax errors preserve script mutation diagnostics. Connection searches enumerate children
+  only for returned components. Connection failures propagate from numbering and child reads.
+- Reject a catalog detail requested as a system component before insertion. A refused positional
+  component insert on 2026 SP5 can leave a control point behind and now reports `unknown`.
 
 - **Reference-model placement honors `ReferenceModel.Rotation3D` and Tekla `BOUNDING_BOX_*`**
   ([#44](https://github.com/tempalg1n/tekla-mcp-server/issues/44)).

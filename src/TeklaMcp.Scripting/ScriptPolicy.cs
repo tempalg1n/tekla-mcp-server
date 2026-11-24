@@ -286,18 +286,19 @@ public static class ScriptPolicy
     public static IReadOnlyList<string> RefineMutations(Compilation compilation)
     {
         var mutations = new SortedSet<string>(StringComparer.Ordinal);
-        if (compilation == null) return mutations.ToList();
+        if (compilation == null) throw new ArgumentNullException(nameof(compilation));
 
         foreach (var tree in compilation.SyntaxTrees)
         {
             var root = tree.GetRoot();
-            var semanticModel = compilation.GetSemanticModel(tree);
+            var semanticModel = tree.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error)
+                ? null : compilation.GetSemanticModel(tree);
             foreach (var token in root.DescendantTokens()
                          .Where(t => t.IsKind(SyntaxKind.IdentifierToken)))
             {
                 var name = token.ValueText;
                 if (!MutatingMembers.Contains(name) || !IsMutatingUse(token)) continue;
-                if (IsExemptBclMutationCall(token, semanticModel)) continue;
+                if (semanticModel != null && IsExemptBclMutationCall(token, semanticModel)) continue;
                 mutations.Add(name);
             }
         }

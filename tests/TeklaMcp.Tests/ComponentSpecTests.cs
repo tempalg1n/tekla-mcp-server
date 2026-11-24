@@ -135,4 +135,22 @@ public class ComponentSpecTests
         Assert.Contains(errors, e => e.Contains("number > 0"));
         Assert.Contains(errors, e => e.Contains("one 'object'") && e.Contains("one 'point'"));
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Catalog_detail_refuses_system_kind_before_insertion(bool apply)
+    {
+        var mock = new MockTeklaModelService();
+        var host = mock.FindObjects(new ObjectQuery { Type = "Beam" }, 1).First();
+        var spec = new ComponentSpec
+        {
+            Kind = "system", Number = 1004,
+            Inputs = { new ComponentInputSpec { Type = "object", Guid = host.Guid }, Point(0) },
+        };
+        var result = mock.CreateComponents(new[] { spec }, apply);
+        Assert.Contains("kind='detail'", Assert.Single(result.Errors));
+        Assert.Equal(0, result.CreatedCount);
+        Assert.Empty(result.ComponentPreview);
+    }
 }

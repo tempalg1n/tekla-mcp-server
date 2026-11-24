@@ -28,7 +28,6 @@ public sealed partial class TeklaModelService
         var result = NewDrawingWriteResult("create_drawing_objects", apply);
         var safeSpecs = (specs ?? new List<DrawingObjectSpec>())
             .Take(DrawingObjectBatchLimit).ToList();
-        result.PlannedCount = safeSpecs.Count;
 
         try
         {
@@ -37,8 +36,11 @@ public sealed partial class TeklaModelService
             if (active == null)
             {
                 result.Message = "No active drawing.";
+                result.Errors.Add(result.Message);
+                result.Outcome = WriteOutcome.NotWritten;
                 return result;
             }
+            result.PlannedCount = safeSpecs.Count;
             if (!apply)
             {
                 foreach (var spec in safeSpecs)
@@ -460,12 +462,20 @@ public sealed partial class TeklaModelService
                             spec.ArcPointsMode,
                             out var arcStart, out var arcEnd, out var arcCenter, out var isLargeArc, out var arcError))
                         throw new ArgumentException(arcError);
+                    var through = DimensionMath.NormalizeArcPointsMode(spec.ArcPointsMode) == "through";
+                    // Tekla 2026 renders the complementary sweep of the API's CCW arc.
+                    // Reverse both the traversal and the segment choice at the editor boundary.
+                    if (through && typeof(TSD.Arc).Assembly.GetName().Version.Major == 2026)
+                    {
+                        (arcStart, arcEnd) = (arcEnd, arcStart);
+                        isLargeArc = !isLargeArc;
+                    }
                     var arc = new TSD.Arc(
                         target, ToDrawingPoint(arcStart), ToDrawingPoint(arcEnd), ToDrawingPoint(arcCenter),
                         string.IsNullOrWhiteSpace(spec.AttributeFile)
                             ? new TSD.Arc.ArcAttributes()
                             : new TSD.Arc.ArcAttributes(spec.AttributeFile));
-                    if (string.Equals(DimensionMath.NormalizeArcPointsMode(spec.ArcPointsMode), "through", StringComparison.Ordinal))
+                    if (through)
                     {
                         var largeProp = arc.GetType().GetProperty("IsLargeArc");
                         if (largeProp != null && largeProp.CanWrite)

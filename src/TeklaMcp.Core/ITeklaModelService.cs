@@ -355,7 +355,10 @@ public interface ITeklaModelService
     WriteResult DeleteObjects(ObjectQuery query, bool apply, int? limit = null);
 
     /// <summary>List connections/components attached to a part. Empty if the part is not found.</summary>
-    IReadOnlyList<ComponentInfo> GetConnections(string partGuid);
+    IReadOnlyList<ComponentInfo> GetConnections(string partGuid, bool includeChildren = true);
+
+    /// <summary>Fill child counts and types for the returned page of components. Unreadable children stay unknown.</summary>
+    void ReadConnectionChildren(IReadOnlyList<ComponentInfo> components);
 
     /// <summary>
     /// Create one or more connections. Preview unless apply; implementations commit geometry

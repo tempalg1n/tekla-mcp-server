@@ -136,6 +136,8 @@ const string serverInstructions =
     "UDA) and reversible (Tekla Ctrl+Z).\n\n" +
     "WRITE RESULTS say what happened: outcome = planned (preview) / not_written / committed / " +
     "partial (see errors) / unknown, plus target = the model path and Tekla PID the write went to. " +
+    "For an unknown PDF export, check the requested file and the DPMPrinter log before printing again. " +
+    "A refused component insert can leave control points at its positional inputs. Inspect those positions before retrying. " +
     "'unknown' means the call failed AFTER writing began and Tekla does not roll back: read the " +
     "objects back and write only what is missing — never retry blindly. When more than one Tekla " +
     "or model is in play, pass expectedModelPath (the modelPath from tekla_get_connection_info) to " +

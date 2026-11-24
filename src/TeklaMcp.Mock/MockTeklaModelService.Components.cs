@@ -30,6 +30,9 @@ public sealed partial class MockTeklaModelService
         {
             result.PlannedCount++;
             var errors = ComponentSpecs.Validate(spec);
+            var kind = ComponentSpecs.NormalizeKind(spec.Kind);
+            if (kind == "system" && MockCatalog("components").Any(c => c.Number == spec.Number && c.Type == "DETAIL"))
+                errors.Add("The catalog classifies #" + spec.Number + " as a detail. Use kind='detail' with inputs [object, point].");
             var missing = spec.Inputs
                 .Where(i => ComponentSpecs.NormalizeInputType(i.Type) == "object" && GetObjectByGuid(i.Guid ?? "") is null)
                 .Select(i => "Input object not found: " + i.Guid);
@@ -40,7 +43,6 @@ public sealed partial class MockTeklaModelService
                 continue;
             }
 
-            var kind = ComponentSpecs.NormalizeKind(spec.Kind);
             var objects = spec.Inputs
                 .Where(i => ComponentSpecs.NormalizeInputType(i.Type) == "object")
                 .Select(i => i.Guid!)
