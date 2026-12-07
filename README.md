@@ -137,8 +137,8 @@ All variables: [docs/setup.md](docs/setup.md#configuration).
 
 | Tekla Structures | Status |
 |---|---|
-| 2021, 2023 | ✅ run on live models by the maintainers |
-| 2025, 2026 | 🟡 used in the field ([#15](https://github.com/tempalg1n/tekla-mcp-server/issues/15), [#17](https://github.com/tempalg1n/tekla-mcp-server/issues/17)); fixes await the reporters' confirmation |
+| 2021, 2023, 2026 | ✅ run on live models by the maintainers |
+| 2025 | 🟡 used in the field ([#15](https://github.com/tempalg1n/tekla-mcp-server/issues/15)) |
 | 2022, 2024 | ⚪ built and compiled, not run yet |
 
 Tekla 2024 and later talk over another transport (Trimble.Remoting), so the reconnect after a
@@ -146,32 +146,34 @@ Tekla restart is not active there yet. If you run any version not marked ✅, pl
 [open an issue](https://github.com/tempalg1n/tekla-mcp-server/issues) with the
 `tekla_get_connection_info` output — `tekla_report_gap` drafts one for you.
 
-## New in 0.9.0
+## New in 0.9.1
 
-- **Field fixes** from Tekla 2021 work: numeric UDAs that read as blank, part edits Tekla accepted
-  but did not store (every written part is now read back and compared), dimension units and arcs,
-  section views without their attribute file, a closed model that looked empty.
-- **New reads:** `tekla_get_numbering_status`; curved Beams in `tekla_get_part_curve_geometry`.
-- **Drawings:** a picture of the open drawing (`tekla_capture_drawing`), so the assistant can check
-  its own edits; mark contents and custom marks, view labels, standalone detail and section marks,
-  part and bolt geometry in view coordinates, GA views placed by their frame.
-- **Tool annotations, read-only mode and toolsets.**
+- **Tekla 2026 field fixes** ([#44](https://github.com/tempalg1n/tekla-mcp-server/issues/44)–[#46](https://github.com/tempalg1n/tekla-mcp-server/issues/46), [#49](https://github.com/tempalg1n/tekla-mcp-server/issues/49)):
+  rotated IFC overlay placement via `ReferenceModel.Rotation3D` and `BOUNDING_BOX_*`; per-object
+  `maxSeconds` enforcement in file exports; `ReferenceModel.RefreshFile` detected and safe BCL calls
+  (`List<T>.Insert`, …) excluded in Roslyn script checks (`includeReferences` off by default).
+- **Details, drawings & previews:** `tekla_create_component` `kind='detail'` for single-part details
+  (e.g. Base plate `1004`), pre-insert catalog rejection of `DETAIL` under `kind='system'`, 3-point
+  on-arc `tekla_create_drawing_arc` (`pointsMode='through'`), numbering guards and verified PDF
+  output in `tekla_export_drawings_pdf`, fresh drawing/mark read-backs, planned values in part
+  modify previews, and centred columns.
 
 > [!IMPORTANT]
 > A drawing write that says `committed` is **not saved** yet — results show `drawingSaved`. Call
 > `tekla_save_drawing` after each milestone: Tekla drops unsaved drawing edits when the model is
 > reopened.
 
-Release notes: [docs/releases/v0.9.0.md](docs/releases/v0.9.0.md) · history:
-[CHANGELOG.md](CHANGELOG.md).
+Release notes: [docs/releases/v0.9.1.md](docs/releases/v0.9.1.md) · previous:
+[v0.9.0](docs/releases/v0.9.0.md) · history: [CHANGELOG.md](CHANGELOG.md).
 
 ## Known limitations
 
 - The drawing layer is **experimental**, and `tekla_render_schematic` is **beta**.
-  `tekla_capture_drawing` is live-verified on Tekla 2021 only.
-- **Not yet run on live Tekla:** the drawing writes of 0.9.0, the `unknown` write outcome,
-  `tekla_get_part_solid`, `tekla_save_model` / `tekla_open_model`, `tekla_create_component` with a
-  real plugin. Details per entry in [CHANGELOG.md](CHANGELOG.md).
+  `tekla_capture_drawing` is live-verified on Tekla 2021 and 2026 (dark-background assembly sheet
+  detection can still fall back to `scope=visible`, see [#49](https://github.com/tempalg1n/tekla-mcp-server/issues/49) F12).
+- **Not yet run on live Tekla:** the mid-batch `unknown` write outcome, `tekla_open_model` apply,
+  3-point `through` arc sweeps on Tekla 2021–2025, and Tekla 2022/2024/2025 locally. Details in
+  [docs/tekla-api-notes.md](docs/tekla-api-notes.md) and [CHANGELOG.md](CHANGELOG.md).
 - **One Tekla instance per version:** the server cannot choose between several running Teklas of
   one version yet — pass `expectedModelPath` to writes.
 - **Whole-model scans** are limited by the client's ~60 s request timeout — page them with

@@ -139,8 +139,8 @@ issue.
 
 | Tekla Structures | Статус |
 |---|---|
-| 2021, 2023 | ✅ проверено мейнтейнерами на живых моделях |
-| 2025, 2026 | 🟡 используется в работе ([#15](https://github.com/tempalg1n/tekla-mcp-server/issues/15), [#17](https://github.com/tempalg1n/tekla-mcp-server/issues/17)); исправления ждут подтверждения от авторов issue |
+| 2021, 2023, 2026 | ✅ проверено мейнтейнерами на живых моделях |
+| 2025 | 🟡 используется в работе ([#15](https://github.com/tempalg1n/tekla-mcp-server/issues/15)) |
 | 2022, 2024 | ⚪ собрано и компилируется, ещё не запускалось |
 
 Tekla 2024 и новее общаются через другой транспорт (Trimble.Remoting), поэтому переподключение
@@ -148,33 +148,37 @@ Tekla 2024 и новее общаются через другой транспо
 [откройте issue](https://github.com/tempalg1n/tekla-mcp-server/issues) с выводом
 `tekla_get_connection_info` — черновик подготовит `tekla_report_gap`.
 
-## Что нового в 0.9.0
+## Что нового в 0.9.1
 
-- **Исправления по полевым отчётам** с Tekla 2021: числовые UDA читались как пустые; правки
-  деталей, которые Tekla приняла, но не сохранила (теперь каждая записанная деталь перечитывается и
-  сверяется); единицы и дуги размеров; разрезы без своего файла атрибутов; закрытая модель
-  выглядела пустой.
-- **Новое чтение:** `tekla_get_numbering_status`; гнутые Beam в `tekla_get_part_curve_geometry`.
-- **Чертежи:** снимок открытого чертежа (`tekla_capture_drawing`) — ассистент сам проверяет свои
-  правки; содержимое марок и собственные марки, подписи видов, отдельные метки узлов и разрезов,
-  геометрия деталей и болтов в координатах вида, GA-виды по рамке.
-- **Аннотации инструментов, режим только для чтения и наборы инструментов.**
+- **Исправления по отчётам с Tekla 2026** ([#44](https://github.com/tempalg1n/tekla-mcp-server/issues/44)–[#46](https://github.com/tempalg1n/tekla-mcp-server/issues/46), [#49](https://github.com/tempalg1n/tekla-mcp-server/issues/49)):
+  поворот IFC-подложек через `ReferenceModel.Rotation3D` и `BOUNDING_BOX_*`; проверка `maxSeconds`
+  на каждом просмотренном объекте при экспорте в файл; обнаружение `ReferenceModel.RefreshFile` и
+  исключение безопасных вызовов BCL (`List<T>.Insert`, …) в Roslyn-классификаторе скриптов
+  (`includeReferences` по умолчанию выключен).
+- **Узлы, чертежи и предпросмотры:** `tekla_create_component` `kind='detail'` для однодетальных
+  узлов (например, база колонны `1004`), отказ до вставки при запросе каталожной детали как
+  `kind='system'`, дуга по трём точкам в `tekla_create_drawing_arc` (`pointsMode='through'`),
+  проверка нумерации и подтверждение реального PDF-файла в `tekla_export_drawings_pdf`, свежее
+  перечитывание чертежей и марок, планируемые значения в предпросмотре правок деталей и
+  центрирование колонн.
 
 > [!IMPORTANT]
 > Запись в чертёж с итогом `committed` **ещё не сохранена** — смотрите `drawingSaved`. Вызывайте
 > `tekla_save_drawing` после каждого этапа: при повторном открытии модели Tekla теряет
 > несохранённые правки чертежей.
 
-Заметки к релизу — [docs/releases/v0.9.0.md](docs/releases/v0.9.0.md), история —
-[CHANGELOG.md](CHANGELOG.md) (на английском).
+Заметки к релизу — [docs/releases/v0.9.1.md](docs/releases/v0.9.1.md), предыдущий —
+[v0.9.0](docs/releases/v0.9.0.md), история — [CHANGELOG.md](CHANGELOG.md) (на английском).
 
 ## Известные ограничения
 
 - Слой чертежей **экспериментальный**, `tekla_render_schematic` — **бета**.
-  `tekla_capture_drawing` проверен вживую только на Tekla 2021.
-- **Ещё не прогонялось на живой Tekla:** запись в чертежи из 0.9.0, итог записи `unknown`,
-  `tekla_get_part_solid`, `tekla_save_model` / `tekla_open_model`, `tekla_create_component` с
-  настоящим плагином. Подробности по пунктам — в [CHANGELOG.md](CHANGELOG.md).
+  `tekla_capture_drawing` проверен вживую на Tekla 2021 и 2026 (на сборочных чертежах с тёмным
+  фоном поиск границ листа ещё может откатываться к `scope=visible`, см. [#49](https://github.com/tempalg1n/tekla-mcp-server/issues/49) F12).
+- **Ещё не прогонялось на живой Tekla:** итог записи `unknown` при обрыве посреди пакета,
+  `tekla_open_model` с `apply=true`, дуги `pointsMode='through'` на Tekla 2021–2025 и локально
+  Tekla 2022/2024/2025. Подробности — в [docs/tekla-api-notes.md](docs/tekla-api-notes.md) и
+  [CHANGELOG.md](CHANGELOG.md).
 - **Один экземпляр Tekla на версию:** выбирать между несколькими запущенными Tekla одной версии
   сервер пока не умеет — передавайте `expectedModelPath` при записи.
 - **Сканы всей модели** ограничены таймаутом клиента (~60 с) — разбивайте их на страницы через

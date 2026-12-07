@@ -371,6 +371,18 @@ empty `modelGuid` on created marks. Left:
 - An outcome of `planned` for a preview whose only item is refused (radius preview with collinear
   points, a section with zero depths): `not_written` would say it better.
 
+### Deferred from Tekla 2026 test report (#49, 2026-11-05)
+
+Findings F1, F3–F10, F13 and the minor read-back/preview/column-centring items shipped in `v0.9.1`.
+Left:
+
+- **F2:** validate profile names against the catalog during `tekla_create_*` previews so obvious
+  typos are caught before `apply=true`.
+- **F11:** detect or warn when another top-level window covers part of a model viewport captured by
+  `tekla_capture_view` (currently captured as solid black without a warning).
+- **F12:** improve `SheetLocator` edge detection in `tekla_capture_drawing` on dark-background
+  assembly drawings where the whole sheet is visible.
+
 ---
 
 ## Tool annotations and read-only mode (2026-10-16)

@@ -1,7 +1,7 @@
 # Tekla Open API notes
 
 Technical reference for Tekla Open API usage in this project, and the ledger of which calls in
-`src/TeklaMcp.Tekla/` have been verified on a live Tekla. Updated for **v0.9.1 (2026-11-24)**.
+`src/TeklaMcp.Tekla/` have been verified on a live Tekla. Updated for **v0.9.1 (2026-12-07)**.
 
 How to read a status: "verified live" always names the Tekla version (and usually the model and
 date) it was seen on; "compiles 2021–2026" means signature-checked against all six NuGet builds and
@@ -254,7 +254,7 @@ analytics, writes, connections, scripts, reference geometry) and the partials
 |---|---|---|
 | Connection | `new TSM.Model()` + `GetConnectionStatus()` | Verified (Tekla 2023) |
 | Connection check per call (v0.8.0) | every model-tool call and live script run starts with `EnsureTeklaReady` (version check → `Align()` → `EnsurePublished`) and one real `Model.GetInfo()`; a connection failure → `TeklaRemotingChannel.TryReconnect` once, before anything is read or written — see "Two different dead connections" | ✅ verified live on Tekla 2023 (three real restarts, 2026-09-30); TODO(windows) Tekla 2021; 2024+ not reconnected |
-| Write-path warm-up | `RuntimeHelpers.RunClassConstructor(typeof(ModuleManager))` right after the first successful connection | v0.7.0 field-report fix; `apply=true` writes have worked live on Tekla 2023 since (connections, 2026-07-27), but the field report's scenario is still on the [pending list](#live-validation-still-pending-as-of-v080) (SESSIONNAME item) |
+| Write-path warm-up | `RuntimeHelpers.RunClassConstructor(typeof(ModuleManager))` right after the first successful connection | v0.7.0 field-report fix; `apply=true` writes have worked live on Tekla 2023 since (connections, 2026-07-27), but the field report's scenario is still on the [pending list](#live-validation-still-pending) (SESSIONNAME item) |
 | Model info | `model.GetInfo()` → `ModelInfo.ModelName`, `ModelPath` | Verified |
 | Write target (v0.8.0) | `GetInfo()` model name/path + the Tekla PID from the channel suffix (`…-Console-<PID>:…`) or from the only running `TeklaStructures.exe` whose file major version equals the build (`Process.MainModule.FileVersionInfo`, not an Open API call) | `GetInfo()` verified; the PID resolution is unit-tested in Core only. ⚠️ The `-<PID>` suffix of a second same-version instance is from code reading, not seen with two live instances (backlog §2) |
 | Components with input | `new Component(ComponentInput)` with `AddInputObject` / `AddOneInputPosition` / `AddTwoInputPositions` / `AddInputPolygon(Polygon)`, plus `new Detail()` (`SetPrimaryObject` + `SetReferencePoint`, `kind='detail'` in v0.9.1 for single-part system/custom details like `1004`), `Number` = `PLUGIN_OBJECT_NUMBER` / `CUSTOM_OBJECT_NUMBER` / system number, `LoadAttributesFromFile`, `SetAttribute(name, string/int/double)`, `Insert()`, `MCP_ORIGIN`; a `CommitChanges()` before (fresh input parts) and after; read-back `Select()` + `GetChildren()` (zero children = error) | Compiles 2021–2026. ✅ Plugins verified live on Tekla 2026 (#49: `LayoutPointPlugin` childCount=3, `CapPlateDetail` childCount=7); `Component` rejects system details/connections (use `kind='detail'` for `Detail` and `tekla_create_connection` for `Connection`). Base plate `1004` inserted as `Detail` with 117 children on 2026 SP5 (2026-11-23). |
@@ -832,18 +832,41 @@ and the net48 server built against NuGet 2026.0.3.
   preview left the point count unchanged. `ComponentItem.Select("", 1004)` reported
   `DETAIL`, allowing the server to refuse this combination before insertion. Other failed
   positional component inserts report an uncertain outcome.
+- Re-verified on 2026-12-07 on Tekla 2026 SP5 (`playground.db1`, Open API `2026.0.64612.0`,
+  `net48` build against NuGet `2026.0.3`, cleaned back to the 24-object baseline):
+  - **Rotated IFC overlay (#44):** inserted a synthetic IFC2X3 model at `(1000, 2000, 0)` with
+    scalar `Rotation=0` and `Rotation3D` `AxisX=(0,-1,0), AxisY=(1,0,0)` (−90° about Z). For a
+    local column at `(5000, 1000, 0)` (400×400×3000), both `tekla_get_reference_geometry` and
+    `tekla_export_reference_objects_file` returned `solidAabb`
+    `[1800..2200, -3200..-2800, 0..3000]` (`aabbSource='tekla-report-bbox'`),
+    `placementOrigin=(2000, -3000, 0)` (`placementSource='ifc-file'`, matching Tekla to 0 mm),
+    `overlayTransform.source='rotation3d'` / `overlayCoordSystem`, and the `Rotation` vs
+    `Rotation3D` warning.
+  - **Selective export time budget (#45):** exported `entityFilter='IFCCOLUMN'` across a 200-object
+    IFC overlay (2 `IFCCOLUMN`, 198 rejected `IFCBEAM`) with `maxSeconds=0.15`. All 16 truncated
+    pages (including 14 consecutive pages with `written=0`) stopped in 0.157–0.183 s wall time;
+    resuming via `cursor=nextCursor, append=true` covered all 200 objects in 17 pages and wrote
+    exactly the 2 `IFCCOLUMN` rows.
+  - **PDF export (#49 F10):** `tekla_export_drawings_pdf` verified a fresh 2,804-byte GA PDF on
+    disk (`%PDF-` … `%%EOF`) while a failed un-numbered assembly PDF print kept `outputFiles=[]`.
+  - **Pre-insert detail guard, drawings & read-only mode:** `#1004` with `kind='system'` was
+    refused in both preview and apply with 0 orphan `ControlPoint`s (`16 -> 16`); `kind='detail'`
+    inserted 117 children; GA drawing mark `contentText` update read back immediately as `NEW_MK`;
+    `tekla_get_drawing_model_objects` resolved all 3 model GUIDs after save; `TEKLA_MCP_READ_ONLY=1`
+    on the live `net48` server served 50 tools with `serverReadOnly=true` and blocked writes.
 
 ## Live validation still pending
 
 The following checks require additional Tekla environments or test models. See the tables
 above and [the backlog](backlog.md) for version-specific coverage.
 
-- Tekla 2024 and 2025 still need local runtime verification. Restart recovery for Tekla
+- Tekla 2022, 2024 and 2025 still need local runtime verification. Restart recovery for Tekla
   2024–2026 also remains open. Issue #15 provides field evidence for 2025.
-- **IFC on v0.9.1 (#44, #45).** Earlier field evidence located the UI rotation in
-  `Rotation3D` and world bounds in `BOUNDING_BOX_*`. Verify transformed placements and
-  report AABBs against a rotated overlay, then measure the five-second selective export and
-  resume its cursor on a large overlay. The scratch model contained no IFC reference.
+- **3-point `through` drawing arc** visual sweep verification on Tekla 2021–2025 (the
+  endpoint/`IsLargeArc` swap is scoped to Tekla 2026).
+- **Large real IFC overlays (#44, #45):** verified on a 200-object synthetic rotated IFC2X3
+  overlay on Tekla 2026 SP5; confirm multi-thousand-object performance and `Rotation3D` on a
+  production rotated overlay.
 
 **New in v0.8.0**
 

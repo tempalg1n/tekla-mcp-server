@@ -7,10 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Patch release `v0.9.1` addressing the Tekla 2026 field
-reports ([#44](https://github.com/tempalg1n/tekla-mcp-server/issues/44)–[#46](https://github.com/tempalg1n/tekla-mcp-server/issues/46),
+## [0.9.1] - 2026-12-07
+
+Patch release addressing the Tekla 2026 field reports
+([#44](https://github.com/tempalg1n/tekla-mcp-server/issues/44)–[#46](https://github.com/tempalg1n/tekla-mcp-server/issues/46),
 [#49](https://github.com/tempalg1n/tekla-mcp-server/issues/49)) and minor ergonomics from
-[#25](https://github.com/tempalg1n/tekla-mcp-server/issues/25). No new tools added (120 in total).
+[#25](https://github.com/tempalg1n/tekla-mcp-server/issues/25). No new tools added (120 in total,
+50 read-only, 54 for drawings).
 
 ### Added
 
@@ -21,22 +24,15 @@ reports ([#44](https://github.com/tempalg1n/tekla-mcp-server/issues/44)–[#46](
   `kind='detail'` (system details).
 - **3-point on-arc mode for `tekla_create_drawing_arc` (`pointsMode='through'`)** ([#49](https://github.com/tempalg1n/tekla-mcp-server/issues/49) F13).
   Computes the circumcenter of three points lying on an arc (`start; mid; end`) and passes
-  equidistant `(start, end, center)` to `Tekla.Structures.Drawing.Arc`. The default
-  `pointsMode='start_end_center'` now validates equidistance in preview and points callers to
-  `pointsMode='through'` when distances disagree.
+  equidistant `(start, end, center)` to `Tekla.Structures.Drawing.Arc`. On Tekla 2026, adapts
+  endpoint order and `IsLargeArc` so the editor renders the requested minor/major sweep rather than
+  the complementary segment. The default `pointsMode='start_end_center'` now validates equidistance
+  in preview and points callers to `pointsMode='through'` when distances disagree.
 - **Optional `columnName` / `beamName` on `tekla_generate_frame`** ([#49](https://github.com/tempalg1n/tekla-mcp-server/issues/49))
   and **`includeReferences` on `tekla_check_csharp`** ([#25](https://github.com/tempalg1n/tekla-mcp-server/issues/25),
   defaults to `false` on successful checks to save context; always included on compile failure).
 
 ### Fixed
-
-- Windows testing on Tekla 2026 SP5 corrected the visible sweep of three-point drawing arcs
-  and the closed-editor creation preview. PDF export checks for a fresh file after Tekla
-  accepts the job and reports an unconfirmed output as `unknown`.
-- Syntax errors preserve script mutation diagnostics. Connection searches enumerate children
-  only for returned components. Connection failures propagate from numbering and child reads.
-- Reject a catalog detail requested as a system component before insertion. A refused positional
-  component insert on 2026 SP5 can leave a control point behind and now reports `unknown`.
 
 - **Reference-model placement honors `ReferenceModel.Rotation3D` and Tekla `BOUNDING_BOX_*`**
   ([#44](https://github.com/tempalg1n/tekla-mcp-server/issues/44)).
@@ -56,7 +52,20 @@ reports ([#44](https://github.com/tempalg1n/tekla-mcp-server/issues/44)–[#46](
   Added `RefreshFile` to `ScriptPolicy.MutatingMembers`, added Roslyn `SemanticModel` refinement so
   safe BCL collection/string calls (`List<T>.Insert`, `string.Insert`, `StringBuilder.Insert`,
   `Array.Resize`/`CopyTo`) are not treated as model mutations while Tekla types, delegates,
-  `ICloneable` and unresolved symbols stay fail-closed, and documented the 32,000-char script limit.
+  `ICloneable`, unresolved symbols and scripts with syntax errors stay fail-closed, and documented
+  the 32,000-char script limit.
+- **Pre-insert detail guard and orphan control-point reporting in `tekla_create_component`**
+  ([#49](https://github.com/tempalg1n/tekla-mcp-server/issues/49) F9).
+  Rejects a catalog `DETAIL` requested with `kind='system'` before calling `Component.Insert()`.
+  Other refused positional `Component.Insert()` calls now report `outcome='unknown'` because on
+  Tekla 2026 SP5 a rejected insert can leave an orphan `ControlPoint` behind.
+- **Connection read-back, deferred child reads and connection-error propagation**
+  ([#49](https://github.com/tempalg1n/tekla-mcp-server/issues/49) F6).
+  Populates `childCount` and `childTypes` (leaving `childTypes=null` when children were not read
+  instead of a misleading `[]`); `tekla_find_connections` filters and deduplicates components before
+  reading children only for the returned page; `MapComponent` also maps `Detail` and `Seam`;
+  remoting connection failures now propagate from numbering, lookup and child reads instead of
+  degrading silently.
 - **`tekla_find_modeling_issues` detects `(?)` un-numbered assembly marks** ([#49](https://github.com/tempalg1n/tekla-mcp-server/issues/49) F5).
 - **`tekla_list_assemblies` populates `objectsWithWeight`** instead of leaving it `0` ([#49](https://github.com/tempalg1n/tekla-mcp-server/issues/49)).
 - **`tekla_discover_udas` samples round-robin across part types** so empty part-type buckets no
@@ -68,9 +77,6 @@ reports ([#44](https://github.com/tempalg1n/tekla-mcp-server/issues/44)–[#46](
 - **`tekla_list_catalog kind=components` falls back to `UIName` when `ComponentItem.Name` is empty**
   so system components are readable without `details=true` ([#49](https://github.com/tempalg1n/tekla-mcp-server/issues/49) F8);
   tool description notes not to run parallel `details=true` catalog scans ([#25](https://github.com/tempalg1n/tekla-mcp-server/issues/25)).
-- **Connection read-back populates `childCount` and `childTypes`** (and leaves `childTypes=null`
-  when children were not read instead of a misleading `[]`); `MapComponent` also maps `Detail` and
-  `Seam` ([#49](https://github.com/tempalg1n/tekla-mcp-server/issues/49) F6).
 - **Columns created by `tekla_create_column`, `tekla_create_column_grid` and `tekla_generate_frame`
   use `BeamTypeEnum.COLUMN` centred on their grid point** (`Plane=MIDDLE, Depth=MIDDLE` unless
   overridden) ([#49](https://github.com/tempalg1n/tekla-mcp-server/issues/49)).
@@ -78,15 +84,17 @@ reports ([#44](https://github.com/tempalg1n/tekla-mcp-server/issues/44)–[#46](
   `create_drawing`, `open_drawing`, `update_drawings` and `export_drawings_pdf` check
   `Operation.IsNumberingUpToDateAll()`; `update_drawings` refuses `apply=true` when numbering is out
   of date instead of reporting `committed` on an unopenable drawing.
-- **`tekla_export_drawings_pdf` `apply=true` no longer reports unwritten `outputFiles`** on
-  failure/partial runs ([#49](https://github.com/tempalg1n/tekla-mcp-server/issues/49) F10).
+- **Verified PDF output in `tekla_export_drawings_pdf`** ([#49](https://github.com/tempalg1n/tekla-mcp-server/issues/49) F10).
+  `apply=true` no longer reports unwritten `outputFiles` on failure/partial runs, checks the target
+  path for a fresh file carrying both `%PDF-` header and `%%EOF` marker after `PrintDrawing`
+  accepts the job, and reports an unconfirmed print as `outcome='unknown'` with empty `outputFiles`.
 - **Drawing read-backs and previews** ([#49](https://github.com/tempalg1n/tekla-mcp-server/issues/49)):
   `tekla_create_drawing` and `tekla_modify_drawings` return the stored drawing state after
   `Modify()`; `tekla_get_drawing_model_objects` resolves model GUIDs from integer IDs;
-  `tekla_create_drawing_objects` checks for an active drawing in preview, preserves
-  `coordinateSpace` on sheet previews, and resolves `modelGuid` on created marks;
-  `tekla_modify_drawing_objects` re-queries modified objects freshly so updated mark content is
-  returned immediately.
+  `tekla_create_drawing_objects` returns `outcome='not_written'` with `plannedCount=0` when no
+  drawing is open in preview, preserves `coordinateSpace` on sheet previews, and resolves
+  `modelGuid` on created marks; `tekla_modify_drawing_objects` re-queries modified objects freshly
+  so updated mark content is returned immediately.
 - **Documented `Face.OriginPartId` reliability caveat** in `tekla_get_part_solid` and
   `docs/tekla-api-notes.md` ([#49](https://github.com/tempalg1n/tekla-mcp-server/issues/49) F4).
 
@@ -1148,7 +1156,8 @@ Initial tagged release. Core MCP server and release automation.
 - UDA write tools require explicit `apply=true` to modify the model
 - Not affiliated with Trimble or Tekla Structures
 
-[Unreleased]: https://github.com/tempalg1n/tekla-mcp-server/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/tempalg1n/tekla-mcp-server/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/tempalg1n/tekla-mcp-server/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/tempalg1n/tekla-mcp-server/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/tempalg1n/tekla-mcp-server/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/tempalg1n/tekla-mcp-server/compare/v0.7.0...v0.8.0
