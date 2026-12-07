@@ -70,14 +70,16 @@ public static class ModelGeometryTools
     private const int MaxSolidGuids = 20;
 
     [McpServerTool(Name = "tekla_get_part_solid", ReadOnly = true, OpenWorld = false)]
-    [Description("The actual shape of up to 20 parts: faces (outward normal, the part that produced the " +
-                 "face — a cutting part for a cut face), boundary loops and vertices, GLOBAL mm, with cuts, " +
-                 "fittings and chamfers applied (solidType NORMAL, default; RAW = the uncut profile sweep). " +
-                 "outerLoopIndex marks each face's outer boundary (the largest loop; others are holes). Use it " +
-                 "when a bounding box is not enough — cut ends, notches, holes, clash and fit checks. Capped by " +
-                 "maxFaces/maxPoints: when truncated=true the face list is NOT the whole shape (faces are left " +
-                 "out whole, never cut). The AABB is a box around the solid, never the shape. For thousands of " +
-                 "boxes use tekla_export_parts_file (solidAabb) instead. Read-only.")]
+    [Description("The actual shape of up to 20 parts: faces (outward normal and Tekla's Face.OriginPartId — " +
+                 "caveat: in NORMAL/RAW modes Tekla 2026 can return a stale/unrelated originPartId; prefer " +
+                 "HIGH_ACCURACY and verify before attributing a face to a cutting part), boundary loops and " +
+                 "vertices, GLOBAL mm, with cuts, fittings and chamfers applied (solidType NORMAL, default; " +
+                 "RAW = the uncut profile sweep). outerLoopIndex marks each face's outer boundary (the " +
+                 "largest loop; others are holes). Use it when a bounding box is not enough — cut ends, " +
+                 "notches, holes, clash and fit checks. Capped by maxFaces/maxPoints: when truncated=true " +
+                 "the face list is NOT the whole shape (faces are left out whole, never cut). The AABB is " +
+                 "a box around the solid, never the shape. For thousands of boxes use " +
+                 "tekla_export_parts_file (solidAabb) instead. Read-only.")]
     public static IReadOnlyList<PartSolidGeometry> GetPartSolid(
         ITeklaModelService model,
         [Description("Part GUIDs (max 20), comma/semicolon/newline separated.")] string guids,

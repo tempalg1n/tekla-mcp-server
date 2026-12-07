@@ -43,6 +43,30 @@ public class MockExecuteScriptTests
     }
 
     [Fact]
+    public void List_insert_is_not_flagged_as_model_mutation_in_read_only_run()
+    {
+        var result = _service.ExecuteScript(
+            "var guids = new System.Collections.Generic.List<string>{\"a\"}; guids.Insert(0, \"b\"); return guids.Count;",
+            allowMutations: false);
+
+        Assert.True(result.Success);
+        Assert.Empty(result.PolicyViolations);
+        Assert.Empty(result.DetectedMutatingMembers);
+    }
+
+    [Fact]
+    public void Reference_model_refresh_file_is_detected_as_mutation()
+    {
+        var result = _service.ExecuteScript(
+            "var rm = new Tekla.Structures.Model.ReferenceModel(); rm.RefreshFile();",
+            allowMutations: false);
+
+        Assert.False(result.Success);
+        Assert.Equal("policy", result.Stage);
+        Assert.Contains("RefreshFile", result.DetectedMutatingMembers);
+    }
+
+    [Fact]
     public void Compile_only_check_accepts_but_reports_mutations_without_execution()
     {
         var result = _service.ExecuteScript(

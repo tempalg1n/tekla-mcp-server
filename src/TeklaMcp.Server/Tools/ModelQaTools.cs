@@ -19,7 +19,7 @@ public static class ModelQaTools
     [McpServerTool(Name = "tekla_find_modeling_issues", ReadOnly = true, OpenWorld = false)]
     [Description("Run model-quality checks over the objects in scope and report likely problems, " +
                  "grouped by issue with sample GUIDs. Checks: missing material, missing profile, " +
-                 "missing class, zero/absent weight, and not-numbered (empty assembly position). " +
+                 "missing class, zero/absent weight, and not-numbered (empty or '(?)' assembly position). " +
                  "Bolts and welds are excluded from part-property checks. Optional filters and " +
                  "useSelection narrow the scope.")]
     public static QaReport FindModelingIssues(
@@ -72,8 +72,9 @@ public static class ModelQaTools
                 Flag("missing_class", "Part has no class assigned.", o);
             if (!o.WeightKg.HasValue || o.WeightKg.Value <= 0)
                 Flag("zero_weight", "Part has zero or unknown weight.", o);
-            if (string.IsNullOrWhiteSpace(o.AssemblyPos))
-                Flag("not_numbered", "Part has no assembly position (model not numbered?).", o);
+            if (string.IsNullOrWhiteSpace(o.AssemblyPos) ||
+                o.AssemblyPos!.IndexOf("(?)", StringComparison.Ordinal) >= 0)
+                Flag("not_numbered", "Part has no final assembly position (empty or '(?)' — model not numbered).", o);
         }
 
         var report = new QaReport

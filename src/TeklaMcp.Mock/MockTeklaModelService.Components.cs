@@ -30,6 +30,9 @@ public sealed partial class MockTeklaModelService
         {
             result.PlannedCount++;
             var errors = ComponentSpecs.Validate(spec);
+            var kind = ComponentSpecs.NormalizeKind(spec.Kind);
+            if (kind == "system" && MockCatalog("components").Any(c => c.Number == spec.Number && c.Type == "DETAIL"))
+                errors.Add("The catalog classifies #" + spec.Number + " as a detail. Use kind='detail' with inputs [object, point].");
             var missing = spec.Inputs
                 .Where(i => ComponentSpecs.NormalizeInputType(i.Type) == "object" && GetObjectByGuid(i.Guid ?? "") is null)
                 .Select(i => "Input object not found: " + i.Guid);
@@ -40,7 +43,6 @@ public sealed partial class MockTeklaModelService
                 continue;
             }
 
-            var kind = ComponentSpecs.NormalizeKind(spec.Kind);
             var objects = spec.Inputs
                 .Where(i => ComponentSpecs.NormalizeInputType(i.Type) == "object")
                 .Select(i => i.Guid!)
@@ -49,13 +51,17 @@ public sealed partial class MockTeklaModelService
             {
                 Guid = apply ? Guid.NewGuid().ToString() : "(preview)",
                 Id = apply ? _nextId++ : 0,
-                Type = "Component",
+                Type = kind == "detail" ? "Detail" : "Component",
                 Name = spec.Name ?? "",
-                Number = kind == "system" ? spec.Number ?? 0 : kind == "custom" ? MockCustomNumber : MockPluginNumber,
+                Number = kind == "system" ? spec.Number ?? 0
+                    : kind == "detail" ? (spec.Number is int dn && dn > 0 ? dn : MockCustomNumber)
+                    : kind == "custom" ? MockCustomNumber
+                    : MockPluginNumber,
                 PrimaryGuid = objects.FirstOrDefault() ?? "",
                 SecondaryGuids = objects.Skip(1).ToList(),
                 Status = apply ? "OK" : "",
                 ChildCount = apply ? 0 : (int?)null,
+                ChildTypes = apply ? new List<string>() : null,
             };
             if (result.ComponentPreview.Count < 20) result.ComponentPreview.Add(component);
             if (!apply) continue;

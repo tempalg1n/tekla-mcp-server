@@ -109,6 +109,7 @@ public static class ExportRowBuilder
         "id", "externalGuid", "entity", "name", "description", "objectType",
         "referenceModelTitle", "solidAabb", "aabbSource",
         "placementOrigin", "placementXAxis", "placementYAxis", "placementZAxis", "placementSource",
+        "overlayCoordSystem", "overlayScale", "overlayRotation",
     };
 
     /// <summary>Build (or rebuild, into <paramref name="row"/>) one part row.</summary>
@@ -176,6 +177,10 @@ public static class ExportRowBuilder
         row.Add("placementYAxis", RowValue.Point(info.PlacementYAxis, "placementYAxis", 6));
         row.Add("placementZAxis", RowValue.Point(info.PlacementZAxis, "placementZAxis", 6));
         row.Add("placementSource", RowValue.Text(info.PlacementSource));
+        var ov = info.OverlayTransform;
+        row.Add("overlayCoordSystem", RowValue.CoordSystem(ov?.Position, ov?.AxisX, ov?.AxisY, ov?.AxisZ));
+        row.Add("overlayScale", RowValue.Number(ov?.Scale, 6));
+        row.Add("overlayRotation", RowValue.Number(ov?.RotationDegrees, 4));
     }
 
     /// <summary>

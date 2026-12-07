@@ -181,6 +181,45 @@ public class MockAnalyticsTests
     }
 
     [Fact]
+    public void Round_robin_sampler_uses_full_budget_when_other_buckets_are_empty()
+    {
+        // Issue #49: 17 beams + 7 empty part-type buckets with sampleSize=20 used to sample only 2-3 items.
+        var sources = new List<IEnumerable<int>>
+        {
+            Enumerable.Range(1, 17),
+            Array.Empty<int>(),
+            Array.Empty<int>(),
+            Array.Empty<int>(),
+            Array.Empty<int>(),
+            Array.Empty<int>(),
+            Array.Empty<int>(),
+            Array.Empty<int>(),
+        };
+
+        var sampled = Aggregation.SampleRoundRobin(sources, sampleSize: 20, _ => true, out var truncated);
+
+        Assert.Equal(17, sampled.Count);
+        Assert.False(truncated);
+    }
+
+    [Fact]
+    public void Round_robin_sampler_spreads_evenly_across_non_empty_buckets()
+    {
+        var sources = new List<IEnumerable<string>>
+        {
+            new[] { "B1", "B2", "B3", "B4" },
+            Array.Empty<string>(),
+            new[] { "P1", "P2", "P3" },
+            new[] { "C1" },
+        };
+
+        var sampled = Aggregation.SampleRoundRobin(sources, sampleSize: 5, _ => true, out var truncated);
+
+        Assert.Equal(new[] { "B1", "P1", "C1", "B2", "P2" }, sampled);
+        Assert.True(truncated);
+    }
+
+    [Fact]
     public void Find_attributes_by_value_locates_user_field_and_reports_scope()
     {
         var model = new MockTeklaModelService();

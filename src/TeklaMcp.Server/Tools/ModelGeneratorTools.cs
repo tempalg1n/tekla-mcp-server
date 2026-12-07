@@ -107,7 +107,9 @@ public static class ModelGeneratorTools
         [Description("Material grade. Empty = default.")] string material = "",
         [Description("Tekla class. Empty = default.")] string @class = "",
         [Description("Set true to commit. Default false = preview.")] bool apply = false,
-        [Description(ToolHelpers.ExpectedModelPathDescription)] string? expectedModelPath = null)
+        [Description(ToolHelpers.ExpectedModelPathDescription)] string? expectedModelPath = null,
+        [Description("Object name for generated columns. Default 'COLUMN'.")] string columnName = "COLUMN",
+        [Description("Object name for generated beams. Default 'BEAM'.")] string beamName = "BEAM")
     {
         baysX = Math.Max(0, baysX);
         baysY = Math.Max(0, baysY);
@@ -117,6 +119,8 @@ public static class ModelGeneratorTools
         var ys = Enumerable.Range(0, baysY + 1).Select(j => originY + j * bayWidthY).ToList();
         var topZ = baseZ + storyHeight * stories;
         var specs = new List<PartSpec>();
+        var colLabel = string.IsNullOrWhiteSpace(columnName) ? "COLUMN" : columnName;
+        var beamLabel = string.IsNullOrWhiteSpace(beamName) ? "BEAM" : beamName;
 
         // Columns at every grid intersection, full height.
         foreach (var x in xs)
@@ -126,7 +130,7 @@ public static class ModelGeneratorTools
                     Kind = "column",
                     Start = new Point3D(x, y, baseZ),
                     End = new Point3D(x, y, topZ),
-                    Profile = columnProfile, Material = material, Class = @class, Name = "COLUMN",
+                    Profile = columnProfile, Material = material, Class = @class, Name = colLabel,
                 });
 
         // Beams at every story level, spanning adjacent columns in both directions.
@@ -136,11 +140,11 @@ public static class ModelGeneratorTools
 
             foreach (var y in ys)
                 for (var i = 0; i < xs.Count - 1; i++)
-                    specs.Add(Beam(xs[i], y, z, xs[i + 1], y, z, beamProfile, material, @class));
+                    specs.Add(Beam(xs[i], y, z, xs[i + 1], y, z, beamProfile, material, @class, beamLabel));
 
             foreach (var x in xs)
                 for (var j = 0; j < ys.Count - 1; j++)
-                    specs.Add(Beam(x, ys[j], z, x, ys[j + 1], z, beamProfile, material, @class));
+                    specs.Add(Beam(x, ys[j], z, x, ys[j + 1], z, beamProfile, material, @class, beamLabel));
         }
 
         return ToolHelpers.Write(model, expectedModelPath, () =>
@@ -240,12 +244,12 @@ public static class ModelGeneratorTools
     }
 
     private static PartSpec Beam(double x1, double y1, double z1, double x2, double y2, double z2,
-                                 string profile, string material, string @class) =>
+                                 string profile, string material, string @class, string name = "BEAM") =>
         new PartSpec
         {
             Kind = "beam",
             Start = new Point3D(x1, y1, z1),
             End = new Point3D(x2, y2, z2),
-            Profile = profile, Material = material, Class = @class, Name = "BEAM",
+            Profile = profile, Material = material, Class = @class, Name = name,
         };
 }

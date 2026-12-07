@@ -494,12 +494,17 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
         if (topValuesPerField <= 0) topValuesPerField = 5;
 
         query ??= new ObjectQuery();
-        var matching = ScopedObjects(query.UseSelection, partsOnly && string.IsNullOrWhiteSpace(query.Type))
-            .Where(o => MatchesFilters(o, query))
-            .ToList();
-        var sample = Limit(matching, sampleSize);
+        var chunked = !query.UseSelection && string.IsNullOrWhiteSpace(query.Type) && partsOnly;
+        var scoped = ScopedObjects(query.UseSelection, partsOnly && string.IsNullOrWhiteSpace(query.Type));
+        var sources = chunked
+            ? scoped.GroupBy(o => o.Type ?? "", StringComparer.OrdinalIgnoreCase)
+                .Select(g => (IEnumerable<ModelObjectInfo>)g)
+                .ToList()
+            : new List<IEnumerable<ModelObjectInfo>> { scoped };
+        var sample = Aggregation.SampleRoundRobin(
+            sources, sampleSize, o => MatchesFilters(o, query), out var truncated);
         result.SampledObjects = sample.Count;
-        result.Truncated = sample.Count < matching.Count;
+        result.Truncated = truncated;
 
         var valueCounts = new Dictionary<string, Dictionary<string, int>>(StringComparer.OrdinalIgnoreCase);
         foreach (var obj in sample)
@@ -742,8 +747,24 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
             if (obj is null) { result.Errors.Add($"Not found: {mod.Guid}"); continue; }
 
             result.PlannedCount++;
+            if (!apply)
+            {
+                PartPosition? matchedPos = null;
+                if (!string.IsNullOrWhiteSpace(mod.MatchPositionGuid))
+                {
+                    var sourcePart = GetObjectByGuid(mod.MatchPositionGuid!);
+                    if (sourcePart == null)
+                    {
+                        result.Errors.Add($"Position source part not found: {mod.MatchPositionGuid}");
+                        continue;
+                    }
+                    matchedPos = sourcePart.Position;
+                }
+                if (result.Preview.Count < 20)
+                    result.Preview.Add(PartWriteCheck.ApplyPreview(obj, mod, matchedPos));
+                continue;
+            }
             if (result.Preview.Count < 20) result.Preview.Add(obj);
-            if (!apply) continue;
 
             PartWriteCheck.ExpectedEnds(
                 mod,
@@ -775,11 +796,16 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
         return result;
     }
 
-    public IReadOnlyList<ComponentInfo> GetConnections(string partGuid) =>
+    public IReadOnlyList<ComponentInfo> GetConnections(string partGuid, bool includeChildren = true) =>
         _components
             .Where(c => Eq(c.PrimaryGuid, partGuid) ||
                         c.SecondaryGuids.Any(g => Eq(g, partGuid)))
             .ToList();
+
+    public void ReadConnectionChildren(IReadOnlyList<ComponentInfo> components)
+    {
+        // Mock component rows already hold their child summary in memory.
+    }
 
     public WriteResult CreateConnections(IReadOnlyList<ConnectionSpec> specs, bool apply)
     {
@@ -1369,6 +1395,7 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
         var targets = FindDrawings(query, limit ?? 200).ToList();
         result.PlannedCount = targets.Count;
         result.DrawingPreview.AddRange(targets.Take(20));
+        var plannedOutputs = new List<string>();
         if (op == "print")
         {
             var options = printOptions ?? new DrawingPrintOptions();
@@ -1383,15 +1410,15 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
             foreach (var drawing in targets)
             {
                 var path = ResolveMockPrintOutput(drawing, options);
-                if (!string.IsNullOrWhiteSpace(path)) result.OutputFiles.Add(path);
+                if (!string.IsNullOrWhiteSpace(path)) plannedOutputs.Add(path);
             }
-            if (result.OutputFiles.Any(path => !System.IO.Path.IsPathRooted(path)))
+            if (plannedOutputs.Any(path => !System.IO.Path.IsPathRooted(path)))
             {
                 result.Message = "Every print output path must be absolute.";
                 return result;
             }
-            if (result.OutputFiles.Distinct(StringComparer.OrdinalIgnoreCase).Count() !=
-                result.OutputFiles.Count)
+            if (plannedOutputs.Distinct(StringComparer.OrdinalIgnoreCase).Count() !=
+                plannedOutputs.Count)
             {
                 result.Message =
                     "The output template resolves multiple drawings to the same file.";
@@ -1399,7 +1426,7 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
             }
             if (!options.Overwrite)
             {
-                var existing = result.OutputFiles.Where(System.IO.File.Exists).ToList();
+                var existing = plannedOutputs.Where(System.IO.File.Exists).ToList();
                 if (existing.Count > 0)
                 {
                     result.Message =
@@ -1409,7 +1436,11 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
                 }
             }
         }
-        if (!apply) return result;
+        if (!apply)
+        {
+            result.OutputFiles.AddRange(plannedOutputs);
+            return result;
+        }
         if (op == "print" && !string.IsNullOrWhiteSpace(_activeDrawingKey))
         {
             result.Message =
@@ -1470,6 +1501,8 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
                             "Output file already exists and overwrite=false: " + output);
                         continue;
                     }
+                    if (!string.IsNullOrWhiteSpace(output))
+                        result.OutputFiles.Add(output);
                     drawing.OutputDate = DateTime.UtcNow;
                     result.ModifiedCount++;
                     break;
@@ -1657,6 +1690,8 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
         if (string.IsNullOrWhiteSpace(_activeDrawingKey))
         {
             result.Message = "No active drawing.";
+            result.Errors.Add(result.Message);
+            result.Outcome = WriteOutcome.NotWritten;
             return result;
         }
         var safe = (specs ?? new List<DrawingObjectSpec>()).Take(200).ToList();
@@ -1693,6 +1728,26 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
                 continue;
             }
             var points = (spec.Points ?? new List<Point3D>()).ToList();
+            var effectiveRadius = spec.Radius;
+            if (Eq(spec.Kind, "arc") && points.Count >= 3)
+            {
+                if (!DimensionMath.TryResolveDrawingArc(
+                        points[0], points[1], points[2], spec.ArcPointsMode,
+                        out var arcStart, out var arcEnd, out var arcCenter, out _, out var arcError))
+                {
+                    result.Errors.Add(arcError ?? "Invalid arc points.");
+                    continue;
+                }
+                if (string.Equals(DimensionMath.NormalizeArcPointsMode(spec.ArcPointsMode), "through", StringComparison.Ordinal))
+                {
+                    points = new List<Point3D> { arcStart, arcEnd, arcCenter };
+                    effectiveRadius = Math.Round(
+                        Math.Sqrt(
+                            (arcStart.X - arcCenter.X) * (arcStart.X - arcCenter.X) +
+                            (arcStart.Y - arcCenter.Y) * (arcStart.Y - arcCenter.Y)),
+                        3);
+                }
+            }
             if (Eq(spec.Kind, "radius_dimension") && points.Count >= 3)
             {
                 // Same ordering as the live backend (issue #27); the mock's points stand for view space.
@@ -1726,7 +1781,7 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
                 ModelGuid = spec.ModelGuid ?? "",
                 Text = spec.Text ?? "",
                 Points = points,
-                Radius = spec.Radius,
+                Radius = effectiveRadius,
                 Bulge = spec.Bulge,
                 Udas = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
                 {
@@ -1899,10 +1954,10 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
         };
 
         var policy = Scripting.ScriptPolicy.Analyze(code, allowMutations);
-        result.DetectedMutatingMembers.AddRange(policy.MutatingMembers);
-        if (policy.Violations.Count > 0)
+        if (policy.HardViolations.Count > 0)
         {
-            result.PolicyViolations.AddRange(policy.Violations);
+            result.DetectedMutatingMembers.AddRange(policy.MutatingMembers);
+            result.PolicyViolations.AddRange(policy.HardViolations);
             result.Guidance = "Fix the policy violations and retry.";
             result.DurationMs = watch.ElapsedMilliseconds;
             return result;
@@ -1910,23 +1965,47 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
 
         // Compile-only validation: possible on any OS when the Tekla DLLs are available
         // (e.g. extracted from the NuGet packages — see tools/TeklaApiDoc/README.md).
-        var compilationSkipped = true;
         var dllDir = Environment.GetEnvironmentVariable("TEKLA_MCP_SCRIPT_REF_DIR");
-        if (!string.IsNullOrWhiteSpace(dllDir) && System.IO.Directory.Exists(dllDir))
+        var hasDllDir = !string.IsNullOrWhiteSpace(dllDir) && System.IO.Directory.Exists(dllDir);
+        Scripting.ScriptReferenceSelection? references = null;
+        Microsoft.CodeAnalysis.Scripting.Script<object>? script = null;
+        if (hasDllDir)
         {
-            compilationSkipped = false;
-            result.Stage = "compile";
-            result.CompilationAttempted = true;
             // Same selection as the live backend, minus loaded assemblies (the mock loads no
             // Tekla): the folder alone decides, and mixed Tekla years are still rejected.
-            var references = Scripting.ScriptReferenceSelector.Select(
+            references = Scripting.ScriptReferenceSelector.Select(
                 loadedAssemblyPaths: null,
-                directoryFiles: System.IO.Directory.GetFiles(dllDir, "Tekla.*.dll")
+                directoryFiles: System.IO.Directory.GetFiles(dllDir!, "Tekla.*.dll")
                     .OrderBy(path => path, StringComparer.OrdinalIgnoreCase),
                 expectedTeklaMajor: null);
             result.ReferenceSummary = references.Summary;
-            var script = Scripting.ScriptEngine.Create(
+            script = Scripting.ScriptEngine.Create(
                 code, Scripting.ScriptEngine.BuildReferences(teklaDllPaths: references.Paths));
+        }
+        else if (policy.MutatingMembers.Count > 0)
+        {
+            // Even without Tekla DLLs, Roslyn's BCL references let us drop safe BCL false
+            // positives like List<T>.Insert while staying fail-closed on unresolved Tekla calls.
+            script = Scripting.ScriptEngine.Create(code, Scripting.ScriptEngine.BuildReferences());
+        }
+
+        var mutatingMembers = policy.MutatingMembers.Count > 0 && script != null
+            ? Scripting.ScriptPolicy.RefineMutations(script.GetCompilation())
+            : policy.MutatingMembers;
+        result.DetectedMutatingMembers.AddRange(mutatingMembers);
+        if (!allowMutations && mutatingMembers.Count > 0)
+        {
+            result.PolicyViolations.Add(Scripting.ScriptPolicy.FormatMutationViolation(mutatingMembers));
+            result.Guidance = "Fix the policy violations and retry.";
+            result.DurationMs = watch.ElapsedMilliseconds;
+            return result;
+        }
+
+        var compilationSkipped = !hasDllDir;
+        if (hasDllDir && script != null && references != null)
+        {
+            result.Stage = "compile";
+            result.CompilationAttempted = true;
             result.CompileErrors.AddRange(Scripting.ScriptEngine.Compile(script));
             if (result.CompileErrors.Count > 0)
             {
@@ -2136,7 +2215,10 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
             Profile = spec.Profile ?? "",
             Material = spec.Material ?? "",
             Finish = "PAINT",
-            Position = ResolveMockPosition(spec.MatchPositionGuid, spec.Position),
+            Position = ResolveMockPosition(
+                spec.MatchPositionGuid,
+                spec.Position,
+                kind == "column" ? new PartPosition { Plane = "MIDDLE", Depth = "MIDDLE" } : null),
         };
 
         if (spec.Start != null && spec.End != null)

@@ -32,12 +32,14 @@ public static class ComponentSpecs
         if (spec is null) { errors.Add("Missing component spec."); return errors; }
 
         var kind = NormalizeKind(spec.Kind);
-        if (kind != "plugin" && kind != "custom" && kind != "system")
-            errors.Add($"kind '{spec.Kind}' is not plugin, custom or system.");
-        if (string.IsNullOrWhiteSpace(spec.Name) && kind != "system")
+        if (kind != "plugin" && kind != "custom" && kind != "system" && kind != "detail")
+            errors.Add($"kind '{spec.Kind}' is not plugin, custom, system or detail.");
+        if (string.IsNullOrWhiteSpace(spec.Name) && kind != "system" && kind != "detail")
             errors.Add("name is required (the plugin/custom component name from tekla_list_catalog kind=components).");
         if (kind == "system" && !(spec.Number is int n && n > 0))
             errors.Add("kind=system needs number > 0 (the system component number).");
+        if (kind == "detail" && string.IsNullOrWhiteSpace(spec.Name) && !(spec.Number is int dn && dn > 0))
+            errors.Add("kind=detail needs number > 0 (system detail, e.g. 1004) or name (custom detail).");
 
         if (spec.Inputs is null || spec.Inputs.Count == 0)
             errors.Add("inputs is empty — a component needs its input objects/points in the expected order.");
@@ -66,6 +68,22 @@ public static class ComponentSpecs
                         break;
                 }
             }
+
+        if (kind == "detail" && spec.Inputs != null && spec.Inputs.Count > 0)
+        {
+            var objectCount = 0;
+            var pointCount = 0;
+            var otherCount = 0;
+            foreach (var input in spec.Inputs)
+            {
+                var type = NormalizeInputType(input?.Type);
+                if (type == "object") objectCount++;
+                else if (type == "point") pointCount++;
+                else otherCount++;
+            }
+            if (objectCount != 1 || pointCount != 1 || otherCount > 0)
+                errors.Add("kind=detail requires exactly one 'object' input (primary part) and one 'point' input (reference point).");
+        }
 
         foreach (var attribute in spec.Attributes ?? new List<ComponentAttributeSpec>())
         {

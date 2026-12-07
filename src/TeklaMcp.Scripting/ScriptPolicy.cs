@@ -12,13 +12,19 @@ public sealed class ScriptPolicyAnalysis
 {
     internal ScriptPolicyAnalysis(
         IReadOnlyList<string> violations,
+        IReadOnlyList<string> hardViolations,
         IReadOnlyList<string> mutatingMembers)
     {
         Violations = violations;
+        HardViolations = hardViolations;
         MutatingMembers = mutatingMembers;
     }
 
     public IReadOnlyList<string> Violations { get; }
+
+    /// <summary>Policy violations unrelated to allowMutations (banned APIs, length, directives, etc.).</summary>
+    public IReadOnlyList<string> HardViolations { get; }
+
     public IReadOnlyList<string> MutatingMembers { get; }
 }
 
@@ -110,7 +116,7 @@ public static class ScriptPolicy
         "CreateReportFromAll", "CreateReportFromSelected",
         "CreateNCFilesFromAll", "CreateNCFilesFromSelected", "CreateNCFilesByPartId",
         "InsertView", "InsertViewByStandardFile", "UpdateModificationStampToLatest",
-        "SetAsCurrentRevision", "RemoveRevision",
+        "RefreshFile", "SetAsCurrentRevision", "RemoveRevision",
 
         // Environment catalogs (CatalogHandler, 2021–2023 verified from the NuGet assemblies):
         // imports overwrite same-named catalog entries, and a field report ran a custom-component
@@ -159,13 +165,13 @@ public static class ScriptPolicy
         if (string.IsNullOrWhiteSpace(code))
         {
             violations.Add("Script is empty.");
-            return new ScriptPolicyAnalysis(violations, mutations.ToList());
+            return new ScriptPolicyAnalysis(violations, violations.ToList(), mutations.ToList());
         }
 
         if (code.Length > MaxCodeLength)
         {
             violations.Add($"Script is too long ({code.Length} chars, max {MaxCodeLength}). Split the work into smaller scripts.");
-            return new ScriptPolicyAnalysis(violations, mutations.ToList());
+            return new ScriptPolicyAnalysis(violations, violations.ToList(), mutations.ToList());
         }
 
         var tree = CSharpSyntaxTree.ParseText(code, new CSharpParseOptions(kind: SourceCodeKind.Script));
@@ -244,13 +250,108 @@ public static class ScriptPolicy
                 mutations.Add(name);
         }
 
+        var hardViolations = violations.ToList();
         if (!allowMutations && mutations.Count > 0)
-            Add($"Script uses mutating members ({string.Join(", ", mutations)}) but allowMutations=false. " +
-                "Scripts are READ-ONLY by default. First check whether a dedicated tekla_create_* / tekla_modify_* / " +
-                "tekla_delete_* tool covers this (preview-by-default, reversible). If a scripted mutation is really " +
-                "needed: show the script to the user, get their explicit go-ahead, then retry with allowMutations=true.");
+            Add(FormatMutationViolation(mutations));
 
-        return new ScriptPolicyAnalysis(violations, mutations.ToList());
+        return new ScriptPolicyAnalysis(violations, hardViolations, mutations.ToList());
+    }
+
+    /// <summary>Standard policy error message when mutating members appear with allowMutations=false.</summary>
+    public static string FormatMutationViolation(IEnumerable<string> mutations) =>
+        $"Script uses mutating members ({string.Join(", ", mutations)}) but allowMutations=false. " +
+        "Scripts are READ-ONLY by default. First check whether a dedicated tekla_create_* / tekla_modify_* / " +
+        "tekla_delete_* tool covers this (preview-by-default, reversible). If a scripted mutation is really " +
+        "needed: show the script to the user, get their explicit go-ahead, then retry with allowMutations=true.";
+
+    // BCL namespaces whose non-delegate collection/string methods (List<T>.Insert, String.Insert,
+    // StringBuilder.Insert, Array.Resize/CopyTo, ...) never mutate Tekla state (issue #46).
+    private static readonly HashSet<string> SafeMutationExemptNamespaces = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "System",
+        "System.Collections",
+        "System.Collections.Generic",
+        "System.Globalization",
+        "System.Linq",
+        "System.Text",
+    };
+
+    /// <summary>
+    /// Refine syntactic mutation hits using Roslyn's semantic model (issue #46). Drops calls that
+    /// unambiguously resolve to safe BCL collection/string methods such as <c>List&lt;T&gt;.Insert</c>,
+    /// while staying fail-closed on Tekla types, delegates, <c>ICloneable</c> and unresolved symbols.
+    /// Evaluated per syntax occurrence, so a script that calls both <c>List&lt;T&gt;.Insert</c> and
+    /// <c>Beam.Insert</c> still reports <c>Insert</c>.
+    /// </summary>
+    public static IReadOnlyList<string> RefineMutations(Compilation compilation)
+    {
+        var mutations = new SortedSet<string>(StringComparer.Ordinal);
+        if (compilation == null) throw new ArgumentNullException(nameof(compilation));
+
+        foreach (var tree in compilation.SyntaxTrees)
+        {
+            var root = tree.GetRoot();
+            var semanticModel = tree.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error)
+                ? null : compilation.GetSemanticModel(tree);
+            foreach (var token in root.DescendantTokens()
+                         .Where(t => t.IsKind(SyntaxKind.IdentifierToken)))
+            {
+                var name = token.ValueText;
+                if (!MutatingMembers.Contains(name) || !IsMutatingUse(token)) continue;
+                if (semanticModel != null && IsExemptBclMutationCall(token, semanticModel)) continue;
+                mutations.Add(name);
+            }
+        }
+        return mutations.ToList();
+    }
+
+    private static bool IsExemptBclMutationCall(SyntaxToken token, SemanticModel semanticModel)
+    {
+        var name = token.ValueText;
+        if (name == "Operation" || name == "AutoFetch") return false;
+        if (!(token.Parent is IdentifierNameSyntax identifier)) return false;
+
+        SyntaxNode expression = identifier;
+        var memberAccess = identifier.Parent as MemberAccessExpressionSyntax;
+        if (memberAccess != null && ReferenceEquals(memberAccess.Name, identifier))
+            expression = memberAccess;
+
+        if (!(expression.Parent is InvocationExpressionSyntax invocation) ||
+            !ReferenceEquals(invocation.Expression, expression))
+            return false;
+
+        var symbolInfo = semanticModel.GetSymbolInfo(invocation);
+        if (!(symbolInfo.Symbol is IMethodSymbol method)) return false;
+
+        var target = method.ReducedFrom ?? method;
+        if (target.MethodKind == MethodKind.DelegateInvoke) return false;
+
+        var containingType = target.ContainingType;
+        if (containingType == null ||
+            containingType.TypeKind == TypeKind.Error ||
+            containingType.TypeKind == TypeKind.Delegate)
+            return false;
+
+        if (containingType.Name == "ICloneable") return false;
+        if (!IsSafeBclNamespace(containingType.ContainingNamespace)) return false;
+
+        if (memberAccess != null)
+        {
+            var receiverType = semanticModel.GetTypeInfo(memberAccess.Expression).Type;
+            if (receiverType == null || receiverType.TypeKind == TypeKind.Error)
+                return false;
+            if (receiverType.TypeKind == TypeKind.Array)
+                return true;
+            if (receiverType.Name == "ICloneable" || !IsSafeBclNamespace(receiverType.ContainingNamespace))
+                return false;
+        }
+        return true;
+    }
+
+    private static bool IsSafeBclNamespace(INamespaceSymbol? ns)
+    {
+        if (ns == null || ns.IsGlobalNamespace) return false;
+        return SafeMutationExemptNamespaces.Contains(ns.ToDisplayString());
     }
 
     /// <summary>

@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using TeklaMcp.Core;
 using TeklaMcp.Core.Models;
 using TeklaMcp.Mock;
 using Xunit;
@@ -11,6 +13,37 @@ public class DrawingCapabilityTests
 {
     private const string AssemblyGuid = "00000000-0000-0000-0000-000000001000";
     private const string BeamGuid = "00000000-0000-0000-0000-000000001004";
+
+    [Fact]
+    public void Print_output_requires_a_changed_file_with_both_PDF_markers()
+    {
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".pdf");
+        try
+        {
+            Assert.False(DrawingPdfOutput.IsNewPdf(path, DateTime.MinValue, -1));
+            File.WriteAllText(path, "%PDF-1.7\nunfinished");
+            Assert.False(DrawingPdfOutput.IsNewPdf(path, DateTime.MinValue, -1));
+            File.WriteAllText(path, "invalid header\n%%EOF\n");
+            Assert.False(DrawingPdfOutput.IsNewPdf(path, DateTime.MinValue, -1));
+            File.WriteAllText(path, "%PDF-1.7\n" + new string(' ', 2048) + "\n%%EOF\n");
+            var previous = new FileInfo(path);
+            Assert.True(DrawingPdfOutput.IsNewPdf(path, DateTime.MinValue, -1));
+            Assert.False(DrawingPdfOutput.IsNewPdf(path, previous.LastWriteTimeUtc, previous.Length));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void Closed_editor_has_no_drawing_object_creation_plan()
+    {
+        var model = new MockTeklaModelService();
+        model.CloseActiveDrawing(save: false, apply: true);
+        var result = model.CreateDrawingObjects(new[] { new DrawingObjectSpec { Kind = "text" } }, apply: false);
+        Assert.Equal("not_written", result.Outcome);
+        Assert.Equal(0, result.PlannedCount);
+        Assert.Empty(result.ObjectPreview);
+        Assert.Contains("No active drawing.", result.Errors);
+    }
 
     [Fact]
     public void Status_list_selection_and_summary_inputs_are_deterministic()
@@ -458,5 +491,22 @@ public class DrawingCapabilityTests
         Assert.Equal(1, deleted.DeletedCount);
         Assert.Empty(model.FindDrawingObjects(byId));
         Assert.Equal(initialCount, model.FindDrawingObjects(new DrawingObjectQuery()).Count);
+    }
+
+    [Fact]
+    public void Refused_print_apply_does_not_list_unwritten_output_files()
+    {
+        // Issue #49 F10: preview lists planned outputFiles, but a refused/failed apply must NOT report unwritten files.
+        var model = new MockTeklaModelService();
+        var outPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "tekla-mcp-test-{mark}.pdf");
+        var options = new DrawingPrintOptions { OutputType = "PDF", OutputFile = outPath };
+
+        var preview = model.OperateDrawings(new DrawingQuery(), "print", options, apply: false);
+        Assert.NotEmpty(preview.OutputFiles);
+
+        // Active drawing is still open, so apply=true refuses to print.
+        var refused = model.OperateDrawings(new DrawingQuery(), "print", options, apply: true);
+        Assert.Equal(0, refused.ModifiedCount);
+        Assert.Empty(refused.OutputFiles);
     }
 }

@@ -98,4 +98,59 @@ public class ComponentSpecTests
         Assert.Equal(0, result.CreatedCount);
         Assert.Contains("not found", Assert.Single(result.Errors));
     }
+
+    [Fact]
+    public void Detail_kind_accepts_system_number_with_object_and_point()
+    {
+        var mock = new MockTeklaModelService();
+        var column = mock.FindObjects(new ObjectQuery { Type = "Beam" }, 1).First();
+        var spec = new ComponentSpec
+        {
+            Kind = "detail",
+            Number = 1004,
+            Inputs =
+            {
+                new ComponentInputSpec { Type = "object", Guid = column.Guid },
+                Point(0),
+            },
+        };
+
+        Assert.Empty(ComponentSpecs.Validate(spec));
+        var applied = mock.CreateComponents(new[] { spec }, apply: true);
+        var created = Assert.Single(applied.ComponentPreview);
+        Assert.Equal("Detail", created.Type);
+        Assert.Equal(1004, created.Number);
+        Assert.Equal(column.Guid, created.PrimaryGuid);
+    }
+
+    [Fact]
+    public void Detail_kind_rejects_missing_point_or_missing_identity()
+    {
+        var spec = new ComponentSpec
+        {
+            Kind = "detail",
+            Inputs = { new ComponentInputSpec { Type = "object", Guid = "abc" } },
+        };
+        var errors = ComponentSpecs.Validate(spec);
+        Assert.Contains(errors, e => e.Contains("number > 0"));
+        Assert.Contains(errors, e => e.Contains("one 'object'") && e.Contains("one 'point'"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Catalog_detail_refuses_system_kind_before_insertion(bool apply)
+    {
+        var mock = new MockTeklaModelService();
+        var host = mock.FindObjects(new ObjectQuery { Type = "Beam" }, 1).First();
+        var spec = new ComponentSpec
+        {
+            Kind = "system", Number = 1004,
+            Inputs = { new ComponentInputSpec { Type = "object", Guid = host.Guid }, Point(0) },
+        };
+        var result = mock.CreateComponents(new[] { spec }, apply);
+        Assert.Contains("kind='detail'", Assert.Single(result.Errors));
+        Assert.Equal(0, result.CreatedCount);
+        Assert.Empty(result.ComponentPreview);
+    }
 }

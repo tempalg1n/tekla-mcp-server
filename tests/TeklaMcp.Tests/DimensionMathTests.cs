@@ -133,4 +133,79 @@ public class DimensionMathTests
         Assert.Equal(0, result.CreatedCount);
         Assert.Contains(result.Errors, e => e.Contains("straight line"));
     }
+
+    [Fact]
+    public void Three_point_arc_in_default_mode_refuses_non_equidistant_center_and_hints_through_mode()
+    {
+        // Issue #49 F13 exact field coordinates: three points ON an arc passed without pointsMode='through'.
+        var ok = DimensionMath.TryResolveDrawingArc(
+            P(0, -400), P(500, -300), P(1000, -400),
+            pointsMode: "start_end_center",
+            out _, out _, out _, out _, out var error);
+
+        Assert.False(ok);
+        Assert.NotNull(error);
+        Assert.Contains("pointsMode='through'", error);
+    }
+
+    [Fact]
+    public void Three_point_arc_in_through_mode_computes_exact_circumcenter_and_equidistant_endpoints()
+    {
+        // Issue #49 F13 exact coordinates: (0,-400), (500,-300), (1000,-400) -> center (500, -1600), R=1300!
+        var ok = DimensionMath.TryResolveDrawingArc(
+            P(0, -400), P(500, -300), P(1000, -400),
+            pointsMode: "through",
+            out var start, out var end, out var center, out var isLargeArc, out var error);
+
+        Assert.True(ok, error);
+        Assert.Equal(500.0, center.X, 6);
+        Assert.Equal(-1600.0, center.Y, 6);
+        var d1 = Math.Sqrt(Math.Pow(start.X - center.X, 2) + Math.Pow(start.Y - center.Y, 2));
+        var d2 = Math.Sqrt(Math.Pow(end.X - center.X, 2) + Math.Pow(end.Y - center.Y, 2));
+        Assert.Equal(1300.0, d1, 6);
+        Assert.Equal(1300.0, d2, 6);
+        Assert.False(isLargeArc);
+    }
+
+    [Fact]
+    public void Three_point_arc_in_default_mode_accepts_equidistant_start_end_center()
+    {
+        var ok = DimensionMath.TryResolveDrawingArc(
+            P(100, 0), P(0, 100), P(0, 0),
+            pointsMode: "start_end_center",
+            out var start, out var end, out var center, out _, out var error);
+
+        Assert.True(ok, error);
+        Assert.Equal(100.0, start.X);
+        Assert.Equal(100.0, end.Y);
+        Assert.Equal(0.0, center.X);
+    }
+
+    [Fact]
+    public void Mock_drawing_arc_validates_and_resolves_through_mode()
+    {
+        var model = new MockTeklaModelService();
+        var bad = model.CreateDrawingObjects(new[]
+        {
+            new DrawingObjectSpec
+            {
+                Kind = "arc", ViewId = 11001, ViewId2 = 0,
+                Points = new List<Point3D> { P(0, -400), P(500, -300), P(1000, -400) },
+            },
+        }, apply: false);
+        Assert.Contains(bad.Errors, e => e.Contains("pointsMode='through'"));
+
+        var good = model.CreateDrawingObjects(new[]
+        {
+            new DrawingObjectSpec
+            {
+                Kind = "arc", ViewId = 11001, ViewId2 = 0,
+                ArcPointsMode = "through",
+                Points = new List<Point3D> { P(0, -400), P(500, -300), P(1000, -400) },
+            },
+        }, apply: true);
+        Assert.Empty(good.Errors);
+        var created = Assert.Single(good.ObjectPreview);
+        Assert.Equal(1300.0, created.Radius);
+    }
 }

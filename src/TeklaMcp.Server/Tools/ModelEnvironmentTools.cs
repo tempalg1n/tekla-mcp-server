@@ -35,10 +35,13 @@ public static class ModelEnvironmentTools
                  "parts, plugins — with their numbers), or uda_definitions (every defined user attribute, with " +
                  "its type; objectType narrows it, e.g. STEEL_BEAM, BOLT, ASSEMBLY_DRAWING). This is the " +
                  "authoritative list of what EXISTS in the environment — tekla_discover_udas only samples what " +
-                 "objects carry. nameContains filters by substring (components: name or UI name). details=true " +
-                 "adds per-item data (profile dimensions, material densities, UDA label/object types) at a " +
-                 "remoting call per item — keep limit small then. Paged: while truncated=true, repeat with " +
-                 "cursor=nextCursor; 'scanned' says how much of the catalog a filtered page looked at. Read-only.")]
+                 "objects carry. nameContains filters by substring (components: name or UI name; system " +
+                 "components fall back to their UI name so name is never blank). details=true adds per-item " +
+                 "data (profile dimensions, material densities, UDA label/object types, component apiName/" +
+                 "uiName) at a remoting call per item — keep limit small and run one details=true catalog " +
+                 "scan at a time rather than several in parallel (parallel scans can time out over remoting). " +
+                 "Paged: while truncated=true, repeat with cursor=nextCursor; 'scanned' says how much of the " +
+                 "catalog a filtered page looked at. Read-only.")]
     public static CatalogListResult ListCatalog(
         ITeklaModelService model,
         [Description("profiles, parametric_profiles, materials, components or uda_definitions.")] string kind,

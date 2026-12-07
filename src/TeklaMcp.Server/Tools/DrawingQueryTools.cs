@@ -22,9 +22,21 @@ public static class DrawingQueryTools
         model.GetDrawingStatus();
 
     [McpServerTool(Name = "tekla_get_active_drawing", ReadOnly = true, OpenWorld = false)]
-    [Description("Return the currently open drawing, or null when the drawing editor is closed.")]
-    public static DrawingInfo? GetActiveDrawing(ITeklaModelService model) =>
-        model.GetDrawingStatus().ActiveDrawing;
+    [Description("Return the currently open drawing, or { open: false, message } when the drawing editor is closed.")]
+    public static object GetActiveDrawing(ITeklaModelService model)
+    {
+        var status = model.GetDrawingStatus();
+        if (!status.Connected)
+            throw new McpException(status.Message ?? "Drawing API is not connected.");
+        var active = status.ActiveDrawing;
+        return active != null
+            ? (object)active
+            : new
+            {
+                open = false,
+                message = "No drawing is currently open in Tekla's drawing editor.",
+            };
+    }
 
     [McpServerTool(Name = "tekla_list_drawings", ReadOnly = true, OpenWorld = false)]
     [Description("List/search the Tekla drawing list. Each result includes an opaque best-available " +

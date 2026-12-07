@@ -81,7 +81,8 @@ public static class ModelScriptTools
         "(obj.SetUserProperty(\"MCP_ORIGIN\", \"mcp-script\")) and tell the user committed changes are undoable with " +
         "Tekla's Ctrl+Z.\n" +
         "\n" +
-        "LIMITS (enforced): no file/network/process/reflection/thread/Console access, no #r/#load, no await " +
+        "LIMITS (enforced): script length max 32,000 characters (split longer batch work into smaller scripts), " +
+        "no file/network/process/reflection/thread/Console access, no #r/#load, no await " +
         "(fully-qualified System.Diagnostics.Stopwatch is allowed for timing). " +
         "Execution deadline (default 60 s) with best-effort worker abort. On the Mock backend the script is " +
         "policy-checked, compiled only when TEKLA_MCP_SCRIPT_REF_DIR is configured, and NEVER executed — " +
@@ -170,22 +171,29 @@ public static class ModelScriptTools
 
     [McpServerTool(Name = "tekla_check_csharp", ReadOnly = true, OpenWorld = false)]
     [Description(
-        "COMPILE-ONLY safety check for the exact C# source intended for tekla_run_csharp. Applies the same banned-API " +
-        "policy, resolves all installed Tekla.Structures*.dll references (including Drawing/Dialog when present), and " +
+        "COMPILE-ONLY safety check for the exact C# source intended for tekla_run_csharp (max 32,000 characters). " +
+        "Applies the same banned-API policy, resolves all installed Tekla.Structures*.dll references (including Drawing/Dialog when present), and " +
         "returns compiler diagnostics, a SHA-256 code hash, and detected mutating member names. It NEVER executes the " +
         "script, never connects to the model, and never changes a model or drawing. Mutating members are therefore " +
         "allowed during this check so a proposed write can be verified BEFORE asking the user to approve it. A " +
         "successful check is not approval to execute: show the user this exact script plus codeSha256 and only then " +
-        "call tekla_run_csharp with allowMutations=true and expectedSha256=codeSha256 after explicit approval. Inspect compiled=true; on a Mock " +
+        "call tekla_run_csharp with allowMutations=true and expectedSha256=codeSha256 after explicit approval. " +
+        "On a successful check only referenceSummary is returned by default (pass includeReferences=true for the full " +
+        "per-assembly list; compile failures always include it). Inspect compiled=true; on a Mock " +
         "backend without TEKLA_MCP_SCRIPT_REF_DIR, compilation is unavailable and success=false.")]
     public static ScriptResult CheckCsharp(
         ITeklaModelService model,
-        [Description("The exact C# script to policy-check and compile without executing.")] string code)
+        [Description("The exact C# script to policy-check and compile without executing.")] string code,
+        [Description("Include the full per-assembly references list on a successful check (default false; always included on compile failure).")]
+        bool includeReferences = false)
     {
         var result = model.ExecuteScript(code ?? "", allowMutations: true, timeoutSeconds: 60, compileOnly: true);
         // Only a script that passed the policy and compiled is worth running later by reference.
         if (result.Compiled && result.PolicyViolations.Count == 0)
+        {
             result.CheckId = CheckedScripts.Add(code ?? "");
+            if (!includeReferences) result.References.Clear();
+        }
         return result;
     }
 

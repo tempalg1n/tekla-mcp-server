@@ -36,7 +36,7 @@ Read, analyze, select and UDA tools for the open model.
 | `tekla_get_numbering_status` | Read-only: is numbering of the whole model up to date (`IsNumberingUpToDateAll`), plus the status and current marks of up to 200 parts/assemblies by GUID. Never numbers or saves. |
 | `tekla_list_objects` | List objects with core properties (with limit; `useSelection` for the UI selection). |
 | `tekla_find_objects` | Search by filters: type, class, profile, material, name, UDA/attribute. `udaIsEmpty=true` selects objects whose UDA is still blank. |
-| `tekla_get_object_by_guid` | Fetch a single object by GUID. |
+| `tekla_get_object_by_guid` | Fetch a single object by GUID (returns `{ found: false, ... }` when missing). |
 | `tekla_get_properties` | Read any named properties (report props, UDAs, built-ins) for an object by GUID; names that resolve to nothing are listed in `notFound`. |
 | `tekla_get_selected_objects` | Return objects currently selected in the Tekla UI. |
 | `tekla_get_reference_geometry` | Inspect IFC/reference objects by selection, integer id or IFC GlobalId: external GUID/entity, dimensions, world AABB, placement and capped face polygons (falls back to parsing the IFC file, labelled via `aabbSource`/`placementSource`). |
@@ -171,7 +171,7 @@ Axis labels for the grid-based tools come from `tekla_list_grids` / `tekla_resol
 | `tekla_modify_part` | Edit properties/endpoints/Position, or copy Position from an exemplar. |
 | `tekla_modify_parts` | Batch form of the above — up to 200 parts in one call (whole-axis re-orientation); can also swap handles per item. After apply every written part is read back and compared with the request (`verification`: verified / mismatch / incomplete). |
 | `tekla_create_connection` | Create a system/custom Connection (primary, secondaries, UpVector, attributes file); `replaceExisting` swaps an occupied pair. |
-| `tekla_create_component` | Insert a plugin / custom / system component with an ordered input list (objects, points, point pairs, polygons) and typed attributes. After apply each component is read back with its children — `childCount=0` (the plugin created nothing) is an error, not success. |
+| `tekla_create_component` | Insert a plugin / custom / system component or single-part detail (`kind='detail'`, e.g. Base plate `1004` with `[object, point]`) with an ordered input list (objects, points, point pairs, polygons) and typed attributes. After apply each component is read back with its children — `childCount=0` (the component created nothing) is an error, not success. |
 | `tekla_copy_connection` | Copy a Connection's exact name/number/orientation to new parts; `replaceExisting` swaps the node type. |
 | `tekla_modify_connections` | Re-orient existing connections (UpVector / auto-direction / attributes file) in bulk without deleting them. An explicit `upVector` switches the component to `AUTODIR_NA` unless a mode is named — under `BASIC` Tekla silently discards the vector. |
 | `tekla_swap_handles` | Swap start/end handles of matching parts (capped by `limit`). |
@@ -180,7 +180,7 @@ Axis labels for the grid-based tools come from `tekla_list_grids` / `tekla_resol
 | `tekla_open_model` | Switch Tekla to another model folder. Tekla discards unsaved changes on open, so the call is refused while there are any unless `discardUnsavedChanges=true` (only after the user agreed). `expectedModelPath` names the model being closed. Reports the model actually open afterwards. |
 | `tekla_create_beam_between_grids` | Create a beam between two grid intersections at an elevation. |
 | `tekla_create_column_grid` | Create columns at every X×Y coordinate intersection. |
-| `tekla_generate_frame` | Generate a full bayed frame (columns + per-story beams). |
+| `tekla_generate_frame` | Generate a full bayed frame (centred columns + per-story beams, optional `columnName`/`beamName`). |
 | `tekla_straighten_columns` | Re-plumb crooked columns (align top over bottom). |
 | `tekla_fix_column_handles` | Re-orient flipped columns (swap inverted handles). |
 
@@ -220,7 +220,7 @@ multi-user model; keep GUIDs.
 | Tool | Description |
 |---|---|
 | `tekla_get_drawing_status` | Check Drawing API connectivity and active-editor state. |
-| `tekla_get_active_drawing` | Return the currently open drawing, or `null` when the editor is closed. Drawing status counts the MCP writes not yet saved. |
+| `tekla_get_active_drawing` | Return the currently open drawing, or `{ open: false, ... }` when the editor is closed. Drawing status counts the MCP writes not yet saved. |
 | `tekla_list_drawings` | Search drawing-list rows by key/type/mark/name/title/model GUID/status/flags/selection. |
 | `tekla_get_selected_drawings` | Return rows selected in Tekla's Drawing List dialog. |
 | `tekla_get_drawing_summary` | Aggregate counts by type/status and issued/locked/ready/stale state, with explicit scan truncation. |
@@ -279,7 +279,7 @@ file names are passed to Tekla and resolved by the running environment.
 | `tekla_create_drawing_line` | Create a line. |
 | `tekla_create_drawing_rectangle` | Create a rectangle. |
 | `tekla_create_drawing_circle` | Create a circle. |
-| `tekla_create_drawing_arc` | Create an arc from three points or two points plus radius. |
+| `tekla_create_drawing_arc` | Create an arc from three points (`start; end; center` default, or `pointsMode='through'` for three points on the arc) or two points plus radius. |
 | `tekla_create_drawing_polyline` | Create a polyline. |
 | `tekla_create_drawing_polygon` | Create a closed polygon. |
 | `tekla_create_revision_cloud` | Create a revision cloud graphic. |
@@ -329,7 +329,7 @@ The Tekla Open API is far larger than this tool set. When no dedicated tool cove
 | `tekla_search_api` | Keyword search over the locally generated Tekla Open API reference (types + member signatures). |
 | `tekla_get_api_doc` | Full reference page for one type: every constructor/property/method signature with summaries. |
 | `tekla_get_api_reference_status` | Report whether the local offline reference is ready, where it comes from (generated from the installed Tekla / configured / repository copy) or how to set it up; the first call for a Tekla build starts generating it. |
-| `tekla_check_csharp` | Policy-check and compile the exact source without executing it; returns SHA-256 + detected mutations for approval, and a `checkId` to run it by. |
+| `tekla_check_csharp` | Policy-check and compile the exact source (max 32,000 chars) without executing it; returns SHA-256 + semantically refined mutations for approval, and a `checkId` to run it by. Pass `includeReferences=true` for the full per-assembly reference list on a passing check. |
 | `tekla_run_csharp` | Run a C# script (top-level statements, Tekla namespaces pre-imported, `Print(...)` for output, last expression = JSON return value). Mutating runs need `allowMutations=true` plus `expectedSha256` from the check; `checkId` runs the checked text without sending it again. |
 
 Safety model:

@@ -107,7 +107,7 @@ Where to find things (verify with `ls` — this list is a map, not a contract):
 | part solids | `Geometry/SolidMath.cs` (`SolidMath`, `SolidBuilder`) | `.Solid.cs` | `TeklaSolidService.cs` |
 | curve geometry | `Geometry/CurveMath` | `.CurveGeometry.cs` | `TeklaCurveGeometryService.cs` |
 | file exchange | `FileExchange/*` (`FilePathPolicy`, `ExportRunner`, `UdaImportRunner`, readers/writers) | `.FileExchange.cs` | `TeklaFileExchangeService.cs` |
-| reference models / IFC | `Ifc/IfcPlacementReader` | `MockTeklaModelService.cs` | `TeklaModelService.cs` |
+| reference models / IFC | `Ifc/IfcPlacementReader`, `Ifc/ReferencePlacementTransform` | `MockTeklaModelService.cs` | `TeklaModelService.cs` |
 | schematic + view/drawing capture | `Rendering/*` (`SchematicRenderer`, `ViewProjection`, `RasterCanvas`, `BitmapFont`, `PngEncoder`, `SheetLocator`, `DrawingCapturePlan`) | `.Visual.cs` | `TeklaSchematicService.cs`, `TeklaViewCaptureService.cs`, `TeklaDrawingCaptureService.cs`, `TeklaWindowCapture.cs` (Win32) |
 | drawings | `Models/DrawingInfo.cs`, `Models/DrawingWriteModels.cs` | `MockTeklaModelService.cs` | `TeklaDrawingService.cs`, `TeklaDrawingObjectService.cs`, `TeklaDrawingContentService.cs` |
 | connection lifecycle, assembly loading | `ConnectionErrors`, `ErrorText`, `RemotingChannelNames`, `TeklaBinLayout`, `TeklaAssemblyProbe` | — | `TeklaAssemblyResolver.cs`, `TeklaBackendFactory.cs`, `TeklaRemotingChannel.cs` |
@@ -388,6 +388,11 @@ Write tools are now in scope (explicitly requested, with safety gates). Rules:
 - **Connection orientation goes through `ModifyConnections`.** A written `Connection.UpVector`
   only persists under `AUTODIR_NA`; other modes accept the write and silently recompute. The
   backend switches to NA whenever an explicit vector arrives without a caller-named mode.
+- In `tekla_find_connections`, filter and deduplicate components before reading children.
+  Enrich only the returned page. Keep the group counts over all matching components.
+- Check a numbered system component against the component catalog before insertion. A catalog
+  detail requires `kind='detail'`. A refused `Component.Insert()` with positional inputs can
+  leave control points on Tekla 2026 SP5. Record an uncertain write in that case.
 - **One connection per primary/secondary pair.** Tekla rejects a second insert on an occupied
   pair, so `ConnectionSpec.ReplaceExisting` deletes the occupants and **commits** before
   inserting. Do not drop that intermediate commit.
@@ -497,6 +502,9 @@ behavior.
   view/object/content operations require an active drawing; creation/AutoDrawing require the
   editor closed; update/delete/print cannot target the active drawing. Never close or replace an
   active drawing implicitly.
+- For PDF exports, put planned paths in the preview and verified paths in the apply result.
+  On Tekla 2026 SP5, `PrintDrawing` can accept a job without producing a file. Check the
+  requested path for a changed PDF with an end marker before counting the job as written.
 - **Preview every persistent mutation.** Drawing/view/object creates, edits, lifecycle changes,
   issue/update/delete/place/print operations take `apply=false` by default, cap batches, and
   return `DrawingWriteResult`. `save=false` on close is destructive and must stay explicit.
@@ -661,7 +669,10 @@ dedicated tool exists. Rules for maintaining it:
   reflection exception is `x.GetType().Name`/`.FullName` (`IsTypeNameRead`). The mock NEVER executes; only the net48 backend runs scripts. `Executed` and
   `ExecutionAttempted` become true as soon as the live worker starts, including failure/timeout.
   Never throw — report failures and partial-mutation warnings in the DTO.
-- **Safety gates live in `ScriptPolicy`** (syntax-level whitelist/banlist + mutation detection).
+- **Safety gates live in `ScriptPolicy`** (syntax-level whitelist/banlist + mutation detection,
+  refined semantically via Roslyn's `SemanticModel` in `ScriptPolicy.RefineMutations` so safe BCL
+  collection/string calls like `List<T>.Insert` are dropped while Tekla types, delegates,
+  `ICloneable` and unresolved symbols stay fail-closed — issue #46).
   A name belongs in `MutatingMembers` only if a FALSE POSITIVE is unlikely: bare `Split` was
   removed because it only ever fired on `string.Split` while the real target, `Operation.Split`,
   is already caught by the `Operation` token — do not re-add it. The `Operation` token itself has

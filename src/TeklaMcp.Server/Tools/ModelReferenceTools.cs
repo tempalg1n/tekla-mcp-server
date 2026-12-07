@@ -16,10 +16,11 @@ public static class ModelReferenceTools
     [Description(
         "Get semantic metadata and WORLD geometry for IFC/reference-model objects: external IFC " +
         "GUID, entity (e.g. IFCWINDOW), OverallWidth/Height, world AABB, placement (origin + " +
-        "X/Y/Z axes in GLOBAL mm) and capped face polygons. When the Tekla API cannot deliver " +
-        "geometry, the reference IFC file is parsed directly (placementSource='ifc-file'; " +
-        "aabbSource says whether the AABB is exact or a placement-based estimate). Address " +
-        "objects by integer id, by IFC GlobalId via externalGuids, or set useSelection=true. " +
+        "X/Y/Z axes in GLOBAL mm, honoring ReferenceModel.Position, Scale and Rotation3D/Rotation), " +
+        "overlayTransform and capped face polygons. When faces are unavailable, Tekla's " +
+        "BOUNDING_BOX_* report properties (aabbSource='tekla-report-bbox') and the reference IFC " +
+        "file on disk (placementSource='ifc-file'; aabbSource='ifc-placement-estimate') fill in. " +
+        "Address objects by integer id, by IFC GlobalId via externalGuids, or set useSelection=true. " +
         "Best-effort across IFC exporters.")]
     public static IReadOnlyList<ReferenceGeometryInfo> GetReferenceGeometry(
         ITeklaModelService model,

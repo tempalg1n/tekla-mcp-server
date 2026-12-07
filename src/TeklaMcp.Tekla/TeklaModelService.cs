@@ -413,19 +413,12 @@ public sealed partial class TeklaModelService : ITeklaModelService
         var model = GetConnectedModel();
         if (!Guid.TryParse(guid, out var g)) return null;
 
-        try
+        return InGlobalWorkPlane(model, () =>
         {
-            return InGlobalWorkPlane(model, () =>
-            {
-                var identifier = new global::Tekla.Structures.Identifier(g);
-                var mo = model.SelectModelObject(identifier);
-                return mo is null ? null : Map(mo);
-            });
-        }
-        catch
-        {
-            return null;
-        }
+            var identifier = new global::Tekla.Structures.Identifier(g);
+            var mo = model.SelectModelObject(identifier);
+            return mo is null ? null : Map(mo);
+        });
     }
 
     public IReadOnlyList<ModelObjectInfo> GetSelectedObjects()
@@ -771,8 +764,8 @@ public sealed partial class TeklaModelService : ITeklaModelService
 
             // Reading all UDAs of one object is a single expensive remoting call (~100+ ms on
             // live models), so the scan is strictly sample-bounded. When the scan covers the
-            // whole model, split the budget across part types — plain enumeration order is
-            // clustered by type, and a sequential sample would see only beams.
+            // whole model, sample round-robin across part types so empty buckets never waste
+            // budget (issue #49) while non-empty types stay evenly represented.
             var chunked = !query.UseSelection && string.IsNullOrWhiteSpace(query.Type) && partsOnly;
             var sources = chunked
                 ? PartTypeEnums.Select(t => (IEnumerable<TSM.ModelObject>)Drain(
@@ -782,47 +775,44 @@ public sealed partial class TeklaModelService : ITeklaModelService
                       EnumerateSource(model, query, partsFallback: partsOnly),
                   };
 
-            for (var i = 0; i < sources.Count; i++)
-            {
-                // Equal share of the remaining budget per remaining source; leftovers roll over.
-                var budget = (sampleSize - result.SampledObjects) / (sources.Count - i);
-                if (budget <= 0) budget = sampleSize - result.SampledObjects;
-                if (budget <= 0) { result.Truncated = true; break; }
-
-                var taken = 0;
-                foreach (var mo in sources[i])
+            var sampled = Aggregation.SampleRoundRobin(
+                sources,
+                sampleSize,
+                mo =>
                 {
-                    if (taken >= budget) { result.Truncated = true; break; }
                     var info = MapBasic(mo);
-                    if (info is null || !Matches(info, query) || !MatchesUda(mo, query)) continue;
-                    taken++;
-                    result.SampledObjects++;
+                    return info != null && Matches(info, query) && MatchesUda(mo, query);
+                },
+                out var truncated);
+            result.Truncated = truncated;
+            result.SampledObjects = sampled.Count;
 
-                    var udas = new Hashtable();
-                    try
-                    {
-                        mo.GetAllUserProperties(ref udas);
-                    }
-                    catch
-                    {
-                        readFailures++;
-                        continue;
-                    }
+            foreach (var mo in sampled)
+            {
+                var udas = new Hashtable();
+                try
+                {
+                    mo.GetAllUserProperties(ref udas);
+                }
+                catch
+                {
+                    readFailures++;
+                    continue;
+                }
 
-                    foreach (DictionaryEntry entry in udas)
-                    {
-                        var name = entry.Key?.ToString() ?? "";
-                        if (string.IsNullOrWhiteSpace(name)) continue;
-                        var value = FormatUdaValue(entry.Value);
-                        if (value.Length == 0) continue; // empty string = unset field
+                foreach (DictionaryEntry entry in udas)
+                {
+                    var name = entry.Key?.ToString() ?? "";
+                    if (string.IsNullOrWhiteSpace(name)) continue;
+                    var value = FormatUdaValue(entry.Value);
+                    if (value.Length == 0) continue; // empty string = unset field
 
-                        if (!valueCounts.TryGetValue(name, out var counts))
-                        {
-                            counts = new Dictionary<string, int>(StringComparer.Ordinal);
-                            valueCounts[name] = counts;
-                        }
-                        counts[value] = counts.TryGetValue(value, out var c) ? c + 1 : 1;
+                    if (!valueCounts.TryGetValue(name, out var counts))
+                    {
+                        counts = new Dictionary<string, int>(StringComparer.Ordinal);
+                        valueCounts[name] = counts;
                     }
+                    counts[value] = counts.TryGetValue(value, out var c) ? c + 1 : 1;
                 }
             }
 
@@ -1226,10 +1216,21 @@ public sealed partial class TeklaModelService : ITeklaModelService
                     result.PlannedCount++;
                     var moPrev = TrySelectObjectByGuid(model, mod.Guid);
                     if (moPrev is null) { result.Errors.Add("Not found: " + mod.Guid); continue; }
+                    PartPosition? matchedPos = null;
+                    if (!string.IsNullOrWhiteSpace(mod.MatchPositionGuid))
+                    {
+                        var sourcePart = TrySelectObjectByGuid(model, mod.MatchPositionGuid!) as TSM.Part;
+                        if (sourcePart == null)
+                        {
+                            result.Errors.Add("Position source part not found: " + mod.MatchPositionGuid);
+                            continue;
+                        }
+                        matchedPos = Map(sourcePart)?.Position;
+                    }
                     found++;
                     if (result.Preview.Count >= 20) continue;
                     var info = Map(moPrev);
-                    if (info != null) result.Preview.Add(info);
+                    if (info != null) result.Preview.Add(PartWriteCheck.ApplyPreview(info, mod, matchedPos));
                 }
                 SetPreviewCoverage(result, found);
                 return Stamp(result, progress);
@@ -1404,27 +1405,40 @@ public sealed partial class TeklaModelService : ITeklaModelService
         return Stamp(result, progress);
     }
 
-    public IReadOnlyList<ComponentInfo> GetConnections(string partGuid)
+    public IReadOnlyList<ComponentInfo> GetConnections(string partGuid, bool includeChildren = true)
     {
         var result = new List<ComponentInfo>();
-        try
-        {
-            var model = GetConnectedModel();
-            var part = TrySelectObjectByGuid(model, partGuid) as TSM.Part;
-            if (part == null) return result;
+        var model = GetConnectedModel();
+        var part = TrySelectObjectByGuid(model, partGuid) as TSM.Part;
+        if (part == null) return result;
 
-            var components = part.GetComponents();
-            while (components.MoveNext())
-            {
-                if (components.Current is TSM.BaseComponent component)
-                    result.Add(MapComponent(component));
-            }
-        }
-        catch
+        var components = part.GetComponents();
+        while (components.MoveNext())
         {
-            // "Nothing found" and per-component remoting failures degrade to an empty list.
+            if (components.Current is TSM.BaseComponent component)
+                result.Add(MapComponent(component, includeChildren));
         }
         return result;
+    }
+
+    public void ReadConnectionChildren(IReadOnlyList<ComponentInfo> components)
+    {
+        if (components.Count == 0) return;
+        var model = GetConnectedModel();
+        foreach (var info in components)
+        {
+            var identifier = Guid.TryParse(info.Guid, out var guid) && guid != Guid.Empty
+                ? new TS.Identifier(guid) : new TS.Identifier(info.Id);
+            try
+            {
+                if (model.SelectModelObject(identifier) is TSM.BaseComponent component)
+                    ReadComponentChildren(component, info);
+            }
+            catch (Exception ex) when (!ConnectionErrors.IsTeklaConnectionFailure(ex))
+            {
+                // A component can disappear between filtering and enrichment.
+            }
+        }
     }
 
     public WriteResult CreateConnections(IReadOnlyList<ConnectionSpec> specs, bool apply)
@@ -1653,7 +1667,7 @@ public sealed partial class TeklaModelService : ITeklaModelService
                 foreach (var guid in writtenGuids)
                 {
                     if (TrySelectObjectByGuid(model, guid) is TSM.BaseComponent fresh)
-                        result.ComponentPreview.Add(MapComponent(fresh));
+                        result.ComponentPreview.Add(MapComponent(fresh, includeChildren: true));
                 }
             }
         }
@@ -1791,7 +1805,7 @@ public sealed partial class TeklaModelService : ITeklaModelService
             var guid = result.ComponentPreview[i].Guid;
             if (string.IsNullOrWhiteSpace(guid) || guid == "(preview)") continue;
             if (TrySelectObjectByGuid(model, guid) is TSM.BaseComponent fresh)
-                result.ComponentPreview[i] = MapComponent(fresh);
+                result.ComponentPreview[i] = MapComponent(fresh, includeChildren: true);
         }
     }
 
@@ -1831,19 +1845,34 @@ public sealed partial class TeklaModelService : ITeklaModelService
                 GetConnectedModel();
 
             var policy = Scripting.ScriptPolicy.Analyze(code, allowMutations);
-            result.DetectedMutatingMembers.AddRange(policy.MutatingMembers);
-            if (policy.Violations.Count > 0)
+            if (policy.HardViolations.Count > 0)
             {
-                result.PolicyViolations.AddRange(policy.Violations);
+                result.DetectedMutatingMembers.AddRange(policy.MutatingMembers);
+                result.PolicyViolations.AddRange(policy.HardViolations);
+                result.Guidance = "Fix the policy violations and retry.";
+                return result;
+            }
+
+            var references = SelectScriptReferences();
+            result.ReferenceSummary = references.Summary;
+            var script = Scripting.ScriptEngine.Create(
+                code, Scripting.ScriptEngine.BuildReferences(teklaDllPaths: references.Paths));
+
+            // Semantic refinement (issue #46): drops harmless BCL calls like List<T>.Insert
+            // while staying fail-closed on Tekla types and unresolved symbols. Compilation
+            // never executes the script.
+            var mutatingMembers = policy.MutatingMembers.Count > 0
+                ? Scripting.ScriptPolicy.RefineMutations(script.GetCompilation())
+                : policy.MutatingMembers;
+            result.DetectedMutatingMembers.AddRange(mutatingMembers);
+            if (!allowMutations && mutatingMembers.Count > 0)
+            {
+                result.PolicyViolations.Add(Scripting.ScriptPolicy.FormatMutationViolation(mutatingMembers));
                 result.Guidance = "Fix the policy violations and retry.";
                 return result;
             }
 
             result.Stage = "compile";
-            var references = SelectScriptReferences();
-            result.ReferenceSummary = references.Summary;
-            var script = Scripting.ScriptEngine.Create(
-                code, Scripting.ScriptEngine.BuildReferences(teklaDllPaths: references.Paths));
             result.CompilationAttempted = true;
             result.CompileErrors.AddRange(Scripting.ScriptEngine.Compile(script));
             if (result.CompileErrors.Count > 0)
@@ -1961,7 +1990,20 @@ public sealed partial class TeklaModelService : ITeklaModelService
         }
 
         if (spec.Start is null || spec.End is null) return null;
-        var beam = new TSM.Beam(ToPoint(spec.Start), ToPoint(spec.End));
+        var beam = kind == "column"
+            ? new TSM.Beam(TSM.Beam.BeamTypeEnum.COLUMN)
+              {
+                  StartPoint = ToPoint(spec.Start),
+                  EndPoint = ToPoint(spec.End),
+              }
+            : new TSM.Beam(ToPoint(spec.Start), ToPoint(spec.End));
+        if (kind == "column")
+        {
+            // Center vertical columns on their grid intersection by default (issue #49).
+            // Explicit spec.Position / MatchPositionGuid below still overrides this.
+            beam.Position.Plane = TSM.Position.PlaneEnum.MIDDLE;
+            beam.Position.Depth = TSM.Position.DepthEnum.MIDDLE;
+        }
         if (!string.IsNullOrWhiteSpace(spec.Profile)) beam.Profile.ProfileString = spec.Profile;
         if (!string.IsNullOrWhiteSpace(spec.Material)) beam.Material.MaterialString = spec.Material;
         if (!string.IsNullOrWhiteSpace(spec.Class)) beam.Class = spec.Class;
@@ -2074,7 +2116,7 @@ public sealed partial class TeklaModelService : ITeklaModelService
         return guid == Guid.Empty ? "" : guid.ToString();
     }
 
-    private static ComponentInfo MapComponent(TSM.BaseComponent component)
+    private static ComponentInfo MapComponent(TSM.BaseComponent component, bool includeChildren = false)
     {
         var info = new ComponentInfo
         {
@@ -2097,7 +2139,54 @@ public sealed partial class TeklaModelService : ITeklaModelService
             info.AutoDirection = connection.AutoDirectionType.ToString();
             info.Status = connection.Status.ToString();
         }
+        else if (component is TSM.Detail detail)
+        {
+            info.PrimaryGuid = ModelGuid(detail.GetPrimaryObject());
+            if (detail.UpVector != null)
+                info.UpVector = new Point3D(
+                    detail.UpVector.X, detail.UpVector.Y, detail.UpVector.Z);
+            info.AutoDirection = detail.AutoDirectionType.ToString();
+            info.Status = detail.Status.ToString();
+        }
+        else if (component is TSM.Seam seam)
+        {
+            info.PrimaryGuid = ModelGuid(seam.GetPrimaryObject());
+            foreach (var item in seam.GetSecondaryObjects())
+                if (item is TSM.ModelObject secondary)
+                    info.SecondaryGuids.Add(ModelGuid(secondary));
+            if (seam.UpVector != null)
+                info.UpVector = new Point3D(
+                    seam.UpVector.X, seam.UpVector.Y, seam.UpVector.Z);
+            info.AutoDirection = seam.AutoDirectionType.ToString();
+            info.Status = seam.Status.ToString();
+        }
+
+        if (includeChildren)
+            ReadComponentChildren(component, info);
         return info;
+    }
+
+    private static void ReadComponentChildren(TSM.BaseComponent component, ComponentInfo info)
+    {
+        try
+        {
+            var count = 0;
+            var types = new SortedSet<string>(StringComparer.Ordinal);
+            var children = component.GetChildren();
+            if (children == null) return;
+            while (children.MoveNext())
+            {
+                if (children.Current is null) continue;
+                count++;
+                if (types.Count < MaxChildTypes) types.Add(children.Current.GetType().Name);
+            }
+            info.ChildCount = count;
+            info.ChildTypes = types.ToList();
+        }
+        catch (Exception ex) when (!ConnectionErrors.IsTeklaConnectionFailure(ex))
+        {
+            // Best-effort: leave ChildCount/ChildTypes null rather than reporting a misleading empty list.
+        }
     }
 
     private static ReferenceGeometryInfo MapReferenceGeometry(
@@ -2113,9 +2202,11 @@ public sealed partial class TeklaModelService : ITeklaModelService
         };
         var attributes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
+        TSM.ReferenceModel? referenceModel = null;
+        TeklaMcp.Core.Ifc.ReferencePlacementTransform? transform = null;
         try
         {
-            var referenceModel = reference.GetReferenceModel();
+            referenceModel = reference.GetReferenceModel();
             if (referenceModel != null)
             {
                 info.ReferenceModelFile = referenceModel.Filename ?? "";
@@ -2123,6 +2214,10 @@ public sealed partial class TeklaModelService : ITeklaModelService
                 info.ReferenceModelTitle =
                     titleProperty?.GetValue(referenceModel, null) as string ??
                     System.IO.Path.GetFileNameWithoutExtension(info.ReferenceModelFile) ?? "";
+                transform = BuildOverlayTransform(referenceModel);
+                info.OverlayTransform = transform.ToDto();
+                if (!string.IsNullOrWhiteSpace(transform.Warning))
+                    info.Message = AppendMessage(info.Message, transform.Warning!);
             }
         }
         catch (Exception ex)
@@ -2261,11 +2356,13 @@ public sealed partial class TeklaModelService : ITeklaModelService
             }
         }
         if (info.MinX.HasValue) info.AabbSource = "tekla-faces";
+        else TryFillReportBoundingBox(reference, info);
 
         // Field report: the internal face query fails for IFC overlay objects while the IFC
         // file itself carries correct placements. Parse the file directly — placement origin +
         // axes (and OverallWidth/Height) are enough to place фахверк members around openings.
-        TryFillFromIfcFile(reference, info, modelPath);
+        if (referenceModel != null && transform != null)
+            TryFillFromIfcFile(referenceModel, transform, info, modelPath);
 
         info.Attributes = new Dictionary<string, string>(attributes);
         return info;
@@ -2278,16 +2375,14 @@ public sealed partial class TeklaModelService : ITeklaModelService
     /// exact face geometry is available.
     /// </summary>
     private static void TryFillFromIfcFile(
-        TSM.ReferenceModelObject reference,
+        TSM.ReferenceModel referenceModel,
+        TeklaMcp.Core.Ifc.ReferencePlacementTransform transform,
         ReferenceGeometryInfo info,
         string modelPath)
     {
         if (string.IsNullOrWhiteSpace(info.ExternalGuid)) return;
         try
         {
-            var referenceModel = reference.GetReferenceModel();
-            if (referenceModel is null) return;
-
             var paths = ResolveReferenceFiles(referenceModel, modelPath);
             if (paths.Count == 0)
             {
@@ -2316,27 +2411,17 @@ public sealed partial class TeklaModelService : ITeklaModelService
                 return;
             }
 
-            // Insertion transform of the overlay: world = Position + Rz(rot) * (Scale * p).
-            // TODO(windows): verify Rotation semantics and Rotation3D/base-point setups live.
-            var scale = referenceModel.Scale > 0 ? referenceModel.Scale : 1.0;
-            var position = referenceModel.Position;
-            var rotationDegrees = ReadOptionalDouble(referenceModel, "Rotation") ?? 0.0;
+            var scale = transform.Scale;
             var basePoint = ReadOptionalGuid(referenceModel, "BasePointGuid");
             if (basePoint.HasValue && basePoint.Value != Guid.Empty)
                 info.Message = AppendMessage(
                     info.Message,
                     "IFC fallback: reference model uses a base point; placement may be offset.");
 
-            var origin = RotateZ(
-                placement.Origin.X * scale, placement.Origin.Y * scale, placement.Origin.Z * scale,
-                rotationDegrees);
-            info.PlacementOrigin = new Point3D(
-                Math.Round(origin.X + (position?.X ?? 0), 2),
-                Math.Round(origin.Y + (position?.Y ?? 0), 2),
-                Math.Round(origin.Z + (position?.Z ?? 0), 2));
-            info.PlacementXAxis = RotateZ(placement.AxisX.X, placement.AxisX.Y, placement.AxisX.Z, rotationDegrees);
-            info.PlacementYAxis = RotateZ(placement.AxisY.X, placement.AxisY.Y, placement.AxisY.Z, rotationDegrees);
-            info.PlacementZAxis = RotateZ(placement.AxisZ.X, placement.AxisZ.Y, placement.AxisZ.Z, rotationDegrees);
+            info.PlacementOrigin = transform.TransformPoint(placement.Origin);
+            info.PlacementXAxis = transform.TransformDirection(placement.AxisX);
+            info.PlacementYAxis = transform.TransformDirection(placement.AxisY);
+            info.PlacementZAxis = transform.TransformDirection(placement.AxisZ);
             info.PlacementSource = "ifc-file";
 
             // The report-property path can yield junk like "Auto"; the STEP keyword from the
@@ -2507,13 +2592,77 @@ public sealed partial class TeklaModelService : ITeklaModelService
         return found;
     }
 
-    private static Point3D RotateZ(double x, double y, double z, double degrees)
+    private static TeklaMcp.Core.Ifc.ReferencePlacementTransform BuildOverlayTransform(
+        TSM.ReferenceModel referenceModel)
     {
-        if (Math.Abs(degrees) < 1e-9) return new Point3D(x, y, z);
-        var radians = degrees * Math.PI / 180.0;
-        var cos = Math.Cos(radians);
-        var sin = Math.Sin(radians);
-        return new Point3D(x * cos - y * sin, x * sin + y * cos, z);
+        Point3D? pos = null;
+        try
+        {
+            if (referenceModel.Position != null)
+                pos = new Point3D(referenceModel.Position.X, referenceModel.Position.Y, referenceModel.Position.Z);
+        }
+        catch { /* default origin */ }
+
+        double scale = 1.0;
+        try { scale = referenceModel.Scale; } catch { }
+        var rotationDegrees = ReadOptionalDouble(referenceModel, "Rotation") ?? 0.0;
+
+        Point3D? r3x = null, r3y = null, r3z = null;
+        try
+        {
+            // TODO(windows): live-verify ReferenceModel.Rotation3D across rotated 2021-2026 overlays (issue #44).
+            var rot3D = referenceModel.Rotation3D;
+            if (rot3D != null)
+            {
+                if (rot3D.AxisX != null) r3x = new Point3D(rot3D.AxisX.X, rot3D.AxisX.Y, rot3D.AxisX.Z);
+                if (rot3D.AxisY != null) r3y = new Point3D(rot3D.AxisY.X, rot3D.AxisY.Y, rot3D.AxisY.Z);
+                if (rot3D.AxisZ != null) r3z = new Point3D(rot3D.AxisZ.X, rot3D.AxisZ.Y, rot3D.AxisZ.Z);
+            }
+        }
+        catch
+        {
+            // Fall back to scalar Rotation if Rotation3D cannot be read.
+        }
+
+        return TeklaMcp.Core.Ifc.ReferencePlacementTransform.Create(
+            pos, scale, rotationDegrees, r3x, r3y, r3z);
+    }
+
+    private static void TryFillReportBoundingBox(TSM.ReferenceModelObject reference, ReferenceGeometryInfo info)
+    {
+        try
+        {
+            // TODO(windows): live-verify BOUNDING_BOX_* report properties on ReferenceModelObject (issue #44).
+            double minX = 0, minY = 0, minZ = 0, maxX = 0, maxY = 0, maxZ = 0;
+            if (!reference.GetReportProperty("BOUNDING_BOX_MIN_X", ref minX) ||
+                !reference.GetReportProperty("BOUNDING_BOX_MIN_Y", ref minY) ||
+                !reference.GetReportProperty("BOUNDING_BOX_MIN_Z", ref minZ) ||
+                !reference.GetReportProperty("BOUNDING_BOX_MAX_X", ref maxX) ||
+                !reference.GetReportProperty("BOUNDING_BOX_MAX_Y", ref maxY) ||
+                !reference.GetReportProperty("BOUNDING_BOX_MAX_Z", ref maxZ))
+                return;
+
+            if (double.IsNaN(minX) || double.IsNaN(minY) || double.IsNaN(minZ) ||
+                double.IsNaN(maxX) || double.IsNaN(maxY) || double.IsNaN(maxZ) ||
+                double.IsInfinity(minX) || double.IsInfinity(minY) || double.IsInfinity(minZ) ||
+                double.IsInfinity(maxX) || double.IsInfinity(maxY) || double.IsInfinity(maxZ))
+                return;
+
+            if (minX > maxX || minY > maxY || minZ > maxZ) return;
+            if ((maxX - minX) + (maxY - minY) + (maxZ - minZ) <= 1e-6) return;
+
+            info.MinX = Math.Round(minX, 2);
+            info.MinY = Math.Round(minY, 2);
+            info.MinZ = Math.Round(minZ, 2);
+            info.MaxX = Math.Round(maxX, 2);
+            info.MaxY = Math.Round(maxY, 2);
+            info.MaxZ = Math.Round(maxZ, 2);
+            info.AabbSource = "tekla-report-bbox";
+        }
+        catch
+        {
+            // Best-effort: older Tekla versions or empty reference objects fall through to IFC estimate.
+        }
     }
 
     /// <summary>Optional Tekla API members (absent on older versions) are read reflectively.</summary>
@@ -3076,7 +3225,7 @@ public sealed partial class TeklaModelService : ITeklaModelService
             var identifier = new global::Tekla.Structures.Identifier(parsed);
             return model.SelectModelObject(identifier);
         }
-        catch
+        catch (Exception ex) when (!ConnectionErrors.IsTeklaConnectionFailure(ex))
         {
             return null;
         }

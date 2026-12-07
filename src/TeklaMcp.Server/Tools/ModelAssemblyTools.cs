@@ -44,6 +44,7 @@ public static class ModelAssemblyTools
                 Key = g.Key,
                 Count = g.Count(),
                 TotalWeightKg = Math.Round(g.Sum(x => x.WeightKg ?? 0), 2),
+                ObjectsWithWeight = g.Count(x => x.WeightKg.HasValue),
             })
             .OrderByDescending(r => r.TotalWeightKg)
             .ThenByDescending(r => r.Count)
