@@ -1,14 +1,15 @@
 <div align="center">
 
-<img src="integrations/codex/tekla-mcp.svg" width="88" alt="">
+<img src="integrations/codex/tekla-mcp.svg" width="88" alt="Tekla MCP Server">
 
 # Tekla MCP Server
 
-**Поговорите со своей моделью Tekla Structures.**<br>
-[MCP](https://modelcontextprotocol.io/)-сервер, через который Claude, Codex, Cursor и другие
-ИИ-ассистенты читают, анализируют и — после предпросмотра — правят открытую модель и её чертежи.
+**Нативный C# (.NET) Model Context Protocol (MCP)-сервер для Tekla Structures (2021–2026).**<br>
+Позволяет Claude, Codex, Cursor и другим ИИ-ассистентам читать, анализировать, автоматизировать
+скриптами и — после предпросмотра — безопасно править открытые модели и чертежи через Tekla Open API.
 
 [![Release](https://img.shields.io/github/v/release/tempalg1n/tekla-mcp-server?color=1F5FA8)](https://github.com/tempalg1n/tekla-mcp-server/releases)
+[![Downloads](https://img.shields.io/github/downloads/tempalg1n/tekla-mcp-server/total?color=1F5FA8)](https://github.com/tempalg1n/tekla-mcp-server/releases)
 [![CI](https://github.com/tempalg1n/tekla-mcp-server/actions/workflows/ci.yml/badge.svg)](https://github.com/tempalg1n/tekla-mcp-server/actions/workflows/ci.yml)
 [![Tekla Structures 2021–2026](https://img.shields.io/badge/Tekla%20Structures-2021%E2%80%932026-1F5FA8)](#поддерживаемые-версии-tekla)
 [![Tools](https://img.shields.io/badge/MCP%20tools-150-555)](docs/tools.md)
@@ -25,6 +26,23 @@
 > **v0.10.0 — активная разработка.** Проверено на живых моделях Tekla 2021, 2023 и 2026;
 > инструменты и поведение ещё могут меняться между релизами. Работаете в Tekla 2022, 2024 или 2025?
 > [Расскажите, как прошло](#поддерживаемые-версии-tekla).
+
+## Ключевые особенности
+
+- **Нативный C# / .NET** — работает напрямую с Tekla Open API без прослойки на Python/`pythonnet`;
+  выпускается в виде готовых Windows-архивов под каждую версию Tekla Structures 2021–2026 и
+  кроссплатформенного `net8.0` mock-сервера для CI и локальной разработки без Tekla.
+- **Безопасность на живых рабочих моделях** — запись сначала через предпросмотр (`apply=false` по
+  умолчанию), режим `TEKLA_MCP_READ_ONLY=1` (66 читающих инструментов), блокировка целевой модели
+  через `expectedModelPath`, метка аудита `MCP_ORIGIN` в UDA и песочница C#-скриптов с подтверждением
+  по SHA-256.
+- **Рассчитан на модели от 400 тыс. объектов** — потоковые и постраничные агрегации, нативный
+  поиск `GetObjectsByBoundingBox`, файловый обмен для массовой синхронизации геометрии/UDA и
+  практические плейбуки [`skills/tekla-large-models`](skills/tekla-large-models/SKILL.md).
+- **150 инструментов в 7 наборах** — 3D-моделирование, арматура, соединения и компоненты, болты и
+  сварка, чтение XML Organizer, экспорт IFC4 и проволочных схем, автоматизация чертежей, снимки
+  видов и схем, C#-скриптинг Open API; `TEKLA_MCP_TOOLSETS` и `TEKLA_MCP_COMPACT=1` экономят контекст LLM.
+- **Лицензия MIT** — свободен для личных и коммерческих инженерных задач.
 
 ## Как это работает
 
@@ -155,7 +173,8 @@ issue.
 
 Tekla 2024 и новее общаются через другой транспорт (Trimble.Remoting), поэтому переподключение
 после перезапуска и переключение экземпляров там пока не работают. Если у вас версия без ✅,
-пожалуйста, [откройте issue](https://github.com/tempalg1n/tekla-mcp-server/issues) с выводом
+пожалуйста, [откройте issue](https://github.com/tempalg1n/tekla-mcp-server/issues) или
+[начните обсуждение](https://github.com/tempalg1n/tekla-mcp-server/discussions) с выводом
 `tekla_get_connection_info` — черновик подготовит `tekla_report_gap`.
 
 ## Что нового в 0.10.0

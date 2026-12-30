@@ -8,7 +8,7 @@ every tool: [tools.md](tools.md).
 **Production (live Tekla model, release zip):**
 
 - Windows x64
-- Tekla Structures 2021–2026 installed, **running with a model open** (2024–2026 untested, see [Known limitations](../README.md#known-limitations))
+- Tekla Structures 2021–2026 installed, **running with a model open** (2021, 2023 and 2026 live-verified; 2025 field-used; 2022 and 2024 compiled/untested — see [Supported Tekla versions](../README.md#supported-tekla-versions))
 - .NET Framework 4.8 runtime (already present wherever Tekla runs)
 
 **Building the live backend from source** additionally needs:

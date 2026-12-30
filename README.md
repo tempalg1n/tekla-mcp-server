@@ -1,14 +1,15 @@
 <div align="center">
 
-<img src="integrations/codex/tekla-mcp.svg" width="88" alt="">
+<img src="integrations/codex/tekla-mcp.svg" width="88" alt="Tekla MCP Server">
 
 # Tekla MCP Server
 
-**Talk to your Tekla Structures model.**<br>
-An [MCP](https://modelcontextprotocol.io/) server that lets Claude, Codex, Cursor and other AI
-assistants read, analyze and — after a preview — edit the open model and its drawings.
+**Native C# (.NET) Model Context Protocol (MCP) server for Tekla Structures (2021–2026).**<br>
+Lets Claude, Codex, Cursor, and other AI assistants read, analyze, script, and — after a preview —
+safely edit live Tekla Structures models and drawings via the Tekla Open API.
 
 [![Release](https://img.shields.io/github/v/release/tempalg1n/tekla-mcp-server?color=1F5FA8)](https://github.com/tempalg1n/tekla-mcp-server/releases)
+[![Downloads](https://img.shields.io/github/downloads/tempalg1n/tekla-mcp-server/total?color=1F5FA8)](https://github.com/tempalg1n/tekla-mcp-server/releases)
 [![CI](https://github.com/tempalg1n/tekla-mcp-server/actions/workflows/ci.yml/badge.svg)](https://github.com/tempalg1n/tekla-mcp-server/actions/workflows/ci.yml)
 [![Tekla Structures 2021–2026](https://img.shields.io/badge/Tekla%20Structures-2021%E2%80%932026-1F5FA8)](#supported-tekla-versions)
 [![Tools](https://img.shields.io/badge/MCP%20tools-150-555)](docs/tools.md)
@@ -25,6 +26,23 @@ English · [Русский](README.ru.md)
 > **v0.10.0 — active development.** Verified live on Tekla 2021, 2023 and 2026 models; tools and
 > behavior may still change between releases. Using Tekla 2022, 2024 or 2025?
 > [Tell us how it goes](#supported-tekla-versions).
+
+## Why Tekla MCP Server
+
+- **Native C# / .NET** — talks directly to the Tekla Open API with no Python/`pythonnet` bridge;
+  ships as prebuilt per-version Windows ZIPs for Tekla Structures 2021–2026 plus a cross-platform
+  `net8.0` mock server for CI and local testing without Tekla.
+- **Safe on live production models** — preview-first writes (`apply=false` by default),
+  `TEKLA_MCP_READ_ONLY=1` mode (66 read-only tools), `expectedModelPath` target lock, `MCP_ORIGIN`
+  UDA audit trail, and SHA-256 approved sandboxed C# scripting.
+- **Built for 400k+ object models** — streamed and cursor-paged aggregations, native
+  `GetObjectsByBoundingBox` queries, file-exchange tools for bulk geometry/UDA sync, and
+  field-proven [`skills/tekla-large-models`](skills/tekla-large-models/SKILL.md) playbooks.
+- **150 tools in 7 toolsets** — 3D modeling, reinforcement/rebar, connections/components,
+  bolts/welds, Organizer XML interop, IFC4/wireframe export, drawing automation, visual
+  view/schematic capture, and C# Open API scripting, with `TEKLA_MCP_TOOLSETS` and
+  `TEKLA_MCP_COMPACT=1` to keep LLM context compact.
+- **MIT licensed** — free for personal and commercial engineering workflows.
 
 ## How it works
 
@@ -153,7 +171,8 @@ generated from source code.
 
 Tekla 2024 and later talk over another transport (Trimble.Remoting), so automatic reconnect and
 in-process instance switching are not active there yet. If you run any version not marked ✅, please
-[open an issue](https://github.com/tempalg1n/tekla-mcp-server/issues) with the
+[open an issue](https://github.com/tempalg1n/tekla-mcp-server/issues) or
+[start a discussion](https://github.com/tempalg1n/tekla-mcp-server/discussions) with the
 `tekla_get_connection_info` output — `tekla_report_gap` drafts one for you.
 
 ## New in 0.10.0
