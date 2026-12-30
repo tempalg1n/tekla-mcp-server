@@ -14,6 +14,7 @@
 [![Tekla Structures 2021–2026](https://img.shields.io/badge/Tekla%20Structures-2021%E2%80%932026-1F5FA8)](#поддерживаемые-версии-tekla)
 [![Tools](https://img.shields.io/badge/MCP%20tools-150-555)](docs/tools.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-555)](LICENSE)
+[![Glama](https://glama.ai/mcp/servers/tempalg1n/tekla-mcp-server/badges/score.svg)](https://glama.ai/mcp/servers/tempalg1n/tekla-mcp-server)
 
 [Быстрый старт](#быстрый-старт-windows) · [Что умеет](#что-умеет) · [Безопасность](#безопасность) ·
 [Инструменты](#инструменты) · [Скиллы](skills/README.md) · [Документация](#документация)

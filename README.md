@@ -14,6 +14,7 @@ safely edit live Tekla Structures models and drawings via the Tekla Open API.
 [![Tekla Structures 2021–2026](https://img.shields.io/badge/Tekla%20Structures-2021%E2%80%932026-1F5FA8)](#supported-tekla-versions)
 [![Tools](https://img.shields.io/badge/MCP%20tools-150-555)](docs/tools.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-555)](LICENSE)
+[![Glama](https://glama.ai/mcp/servers/tempalg1n/tekla-mcp-server/badges/score.svg)](https://glama.ai/mcp/servers/tempalg1n/tekla-mcp-server)
 
 [Quick start](#quick-start-windows) · [What it can do](#what-it-can-do) · [Safety](#safety) ·
 [Tools](#tools) · [Skills](skills/README.md) · [Docs](#documentation)
