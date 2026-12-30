@@ -44,6 +44,17 @@ public sealed class PartExportRecord
 
     public List<Point3D>? ContourPoints { get; set; }
 
+    public string? PartPos { get; set; }
+    public string? PartPrefix { get; set; }
+    public int? PartStartNumber { get; set; }
+    public string? AssemblyPrefix { get; set; }
+    public int? AssemblyStartNumber { get; set; }
+    public int? Phase { get; set; }
+    public string? OwnerAssemblyGuid { get; set; }
+    public int? OwnerAssemblyId { get; set; }
+    public string? MainPartGuid { get; set; }
+    public string? ParentAssemblyGuid { get; set; }
+
     /// <summary>UDA name → value, for the fields named in the request.</summary>
     public Dictionary<string, string> Udas { get; } =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -66,6 +77,16 @@ public sealed class PartExportRecord
         StartPoint = EndPoint = Cog = null;
         CsOrigin = CsAxisX = CsAxisY = CsAxisZ = null;
         ContourPoints = null;
+        PartPos = null;
+        PartPrefix = null;
+        PartStartNumber = null;
+        AssemblyPrefix = null;
+        AssemblyStartNumber = null;
+        Phase = null;
+        OwnerAssemblyGuid = null;
+        OwnerAssemblyId = null;
+        MainPartGuid = null;
+        ParentAssemblyGuid = null;
         Udas.Clear();
     }
 
@@ -150,6 +171,36 @@ public static class ExportRowBuilder
                     break;
                 case ExportFieldKind.ContourPoints:
                     row.Add(field.Name, RowValue.Points(record.ContourPoints));
+                    break;
+                case ExportFieldKind.PartPos:
+                    row.Add(field.Name, RowValue.Text(record.PartPos));
+                    break;
+                case ExportFieldKind.PartPrefix:
+                    row.Add(field.Name, RowValue.Text(record.PartPrefix));
+                    break;
+                case ExportFieldKind.PartStartNumber:
+                    row.Add(field.Name, RowValue.Integer(record.PartStartNumber));
+                    break;
+                case ExportFieldKind.AssemblyPrefix:
+                    row.Add(field.Name, RowValue.Text(record.AssemblyPrefix));
+                    break;
+                case ExportFieldKind.AssemblyStartNumber:
+                    row.Add(field.Name, RowValue.Integer(record.AssemblyStartNumber));
+                    break;
+                case ExportFieldKind.Phase:
+                    row.Add(field.Name, RowValue.Integer(record.Phase));
+                    break;
+                case ExportFieldKind.OwnerAssemblyGuid:
+                    row.Add(field.Name, RowValue.Text(record.OwnerAssemblyGuid));
+                    break;
+                case ExportFieldKind.OwnerAssemblyId:
+                    row.Add(field.Name, RowValue.Integer(record.OwnerAssemblyId));
+                    break;
+                case ExportFieldKind.MainPartGuid:
+                    row.Add(field.Name, RowValue.Text(record.MainPartGuid));
+                    break;
+                case ExportFieldKind.ParentAssemblyGuid:
+                    row.Add(field.Name, RowValue.Text(record.ParentAssemblyGuid));
                     break;
                 case ExportFieldKind.Uda:
                     row.Add(field.Name, RowValue.Text(

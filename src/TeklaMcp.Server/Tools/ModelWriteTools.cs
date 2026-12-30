@@ -37,6 +37,11 @@ public static class ModelWriteTools
         [Description("Depth: MIDDLE, FRONT, BEHIND. Empty = default/matched.")] string? depth = null,
         [Description("Depth offset (mm).")] double? depthOffset = null,
         [Description("Copy the complete Position from this existing part GUID, then apply explicit overrides.")] string? matchPositionGuid = null,
+        [Description("Optional Tekla phase number.")] int? phase = null,
+        [Description("Optional part numbering prefix.")] string? partPrefix = null,
+        [Description("Optional part numbering start number.")] int? partStartNumber = null,
+        [Description("Optional assembly numbering prefix.")] string? assemblyPrefix = null,
+        [Description("Optional assembly numbering start number.")] int? assemblyStartNumber = null,
         [Description("Set true to commit. Default false = preview.")] bool apply = false,
         [Description(ToolHelpers.ExpectedModelPathDescription)] string? expectedModelPath = null)
         => ToolHelpers.Write(model, expectedModelPath, () => model.CreateParts(new[]
@@ -50,6 +55,11 @@ public static class ModelWriteTools
                 Position = ToolHelpers.BuildPosition(
                     plane, planeOffset, rotation, rotationOffset, depth, depthOffset),
                 MatchPositionGuid = matchPositionGuid,
+                Phase = phase,
+                PartPrefix = string.IsNullOrWhiteSpace(partPrefix) ? null : partPrefix,
+                PartStartNumber = partStartNumber,
+                AssemblyPrefix = string.IsNullOrWhiteSpace(assemblyPrefix) ? null : assemblyPrefix,
+                AssemblyStartNumber = assemblyStartNumber,
             }
         }, apply));
 
@@ -83,6 +93,18 @@ public static class ModelWriteTools
         [Description("Material grade. Empty = default.")] string material = "",
         [Description("Tekla class. Empty = default.")] string @class = "",
         [Description("Object name. Empty = 'COLUMN'.")] string name = "COLUMN",
+        [Description("Plane position: MIDDLE, LEFT, RIGHT. Empty = default (MIDDLE)/matched.")] string? plane = null,
+        [Description("Plane offset (mm).")] double? planeOffset = null,
+        [Description("Rotation: FRONT, TOP, BACK, BELOW. Empty = default/matched.")] string? rotation = null,
+        [Description("Additional rotation offset (degrees).")] double? rotationOffset = null,
+        [Description("Depth: MIDDLE, FRONT, BEHIND. Empty = default (MIDDLE)/matched.")] string? depth = null,
+        [Description("Depth offset (mm).")] double? depthOffset = null,
+        [Description("Copy the complete Position from this existing part GUID, then apply explicit overrides.")] string? matchPositionGuid = null,
+        [Description("Optional Tekla phase number.")] int? phase = null,
+        [Description("Optional part numbering prefix.")] string? partPrefix = null,
+        [Description("Optional part numbering start number.")] int? partStartNumber = null,
+        [Description("Optional assembly numbering prefix.")] string? assemblyPrefix = null,
+        [Description("Optional assembly numbering start number.")] int? assemblyStartNumber = null,
         [Description("Set true to commit. Default false = preview.")] bool apply = false,
         [Description(ToolHelpers.ExpectedModelPathDescription)] string? expectedModelPath = null)
         => ToolHelpers.Write(model, expectedModelPath, () => model.CreateParts(new[]
@@ -93,6 +115,14 @@ public static class ModelWriteTools
                 Start = new Point3D(x, y, bottomZ),
                 End = new Point3D(x, y, topZ),
                 Profile = profile, Material = material, Class = @class, Name = name,
+                Position = ToolHelpers.BuildPosition(
+                    plane, planeOffset, rotation, rotationOffset, depth, depthOffset),
+                MatchPositionGuid = matchPositionGuid,
+                Phase = phase,
+                PartPrefix = string.IsNullOrWhiteSpace(partPrefix) ? null : partPrefix,
+                PartStartNumber = partStartNumber,
+                AssemblyPrefix = string.IsNullOrWhiteSpace(assemblyPrefix) ? null : assemblyPrefix,
+                AssemblyStartNumber = assemblyStartNumber,
             }
         }, apply));
 
@@ -106,17 +136,44 @@ public static class ModelWriteTools
         [Description("Material grade. Empty = default.")] string material = "",
         [Description("Tekla class. Empty = default.")] string @class = "",
         [Description("Object name. Empty = default.")] string name = "",
+        [Description("Plane position: MIDDLE, LEFT, RIGHT. Empty = default/matched.")] string? plane = null,
+        [Description("Plane offset (mm).")] double? planeOffset = null,
+        [Description("Rotation: FRONT, TOP, BACK, BELOW. Empty = default/matched.")] string? rotation = null,
+        [Description("Additional rotation offset (degrees).")] double? rotationOffset = null,
+        [Description("Depth: MIDDLE, FRONT, BEHIND. Empty = default/matched.")] string? depth = null,
+        [Description("Depth offset (mm).")] double? depthOffset = null,
+        [Description("Copy the complete Position from this existing part GUID, then apply explicit overrides.")] string? matchPositionGuid = null,
+        [Description("Optional Tekla phase number.")] int? phase = null,
+        [Description("Optional part numbering prefix.")] string? partPrefix = null,
+        [Description("Optional part numbering start number.")] int? partStartNumber = null,
+        [Description("Optional assembly numbering prefix.")] string? assemblyPrefix = null,
+        [Description("Optional assembly numbering start number.")] int? assemblyStartNumber = null,
+        [Description("Optional corner chamfers: 'index:type:x[:y[:dz1[:dz2]]]; ...' (types: line, rounding, arc, square, ...).")] string? chamfers = null,
         [Description("Set true to commit. Default false = preview.")] bool apply = false,
         [Description(ToolHelpers.ExpectedModelPathDescription)] string? expectedModelPath = null)
-        => ToolHelpers.Write(model, expectedModelPath, () => model.CreateParts(new[]
+    {
+        var contourPoints = ToolHelpers.ParsePoints(contour);
+        if (!ChamferParser.TryParse(chamfers, contourPoints.Count, out var chamferSpecs, out var chamferError))
+            throw new ModelContextProtocol.McpException(chamferError!);
+        return ToolHelpers.Write(model, expectedModelPath, () => model.CreateParts(new[]
         {
             new PartSpec
             {
                 Kind = "plate",
-                Contour = ToolHelpers.ParsePoints(contour),
+                Contour = contourPoints,
                 Profile = profile, Material = material, Class = @class, Name = name,
+                Position = ToolHelpers.BuildPosition(
+                    plane, planeOffset, rotation, rotationOffset, depth, depthOffset),
+                MatchPositionGuid = matchPositionGuid,
+                Phase = phase,
+                PartPrefix = string.IsNullOrWhiteSpace(partPrefix) ? null : partPrefix,
+                PartStartNumber = partStartNumber,
+                AssemblyPrefix = string.IsNullOrWhiteSpace(assemblyPrefix) ? null : assemblyPrefix,
+                AssemblyStartNumber = assemblyStartNumber,
+                Chamfers = chamferSpecs,
             }
         }, apply));
+    }
 
     [McpServerTool(Name = "tekla_modify_part", ReadOnly = false, Destructive = true, Idempotent = true, OpenWorld = false)]
     [Description("Modify one part by GUID: set any of profile/material/class/name, and/or move its " +
@@ -137,6 +194,11 @@ public static class ModelWriteTools
         [Description("Depth: MIDDLE, FRONT, BEHIND. Empty = keep/matched.")] string? depth = null,
         [Description("Depth offset (mm), or omitted to keep/match.")] double? depthOffset = null,
         [Description("Copy the complete Position from this existing part GUID, then apply explicit overrides.")] string? matchPositionGuid = null,
+        [Description("New Tekla phase number, or omitted to keep.")] int? phase = null,
+        [Description("New part numbering prefix, or empty to keep.")] string? partPrefix = null,
+        [Description("New part numbering start number, or omitted to keep.")] int? partStartNumber = null,
+        [Description("New assembly numbering prefix, or empty to keep.")] string? assemblyPrefix = null,
+        [Description("New assembly numbering start number, or omitted to keep.")] int? assemblyStartNumber = null,
         [Description("Set true to commit. Default false = preview.")] bool apply = false,
         [Description(ToolHelpers.ExpectedModelPathDescription)] string? expectedModelPath = null)
         => ToolHelpers.Write(model, expectedModelPath, () => model.ModifyParts(new[]
@@ -153,6 +215,11 @@ public static class ModelWriteTools
                 Position = ToolHelpers.BuildPosition(
                     plane, planeOffset, rotation, rotationOffset, depth, depthOffset),
                 MatchPositionGuid = matchPositionGuid,
+                Phase = phase,
+                PartPrefix = string.IsNullOrWhiteSpace(partPrefix) ? null : partPrefix,
+                PartStartNumber = partStartNumber,
+                AssemblyPrefix = string.IsNullOrWhiteSpace(assemblyPrefix) ? null : assemblyPrefix,
+                AssemblyStartNumber = assemblyStartNumber,
             }
         }, apply));
 

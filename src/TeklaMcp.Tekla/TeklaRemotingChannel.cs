@@ -204,6 +204,30 @@ public static class TeklaRemotingChannel
             }
 
             var loaded = AppDomain.CurrentDomain.GetAssemblies();
+            var compiledMajor = TeklaAssemblyResolver.CompiledVersion?.Major;
+            var modelAssembly = loaded.FirstOrDefault(a =>
+                string.Equals(a.GetName().Name, "Tekla.Structures.Model", StringComparison.Ordinal));
+            var oldChannel = modelAssembly != null ? ReadChannel(modelAssembly, ModelRemoter) : null;
+            string? changedNote = null;
+            if (!string.IsNullOrEmpty(oldChannel))
+            {
+                var pipes = ListPublishedTeklaPipes();
+                if (RemotingChannelNames.TryFindSingleChangedModelChannel(
+                        pipes, compiledMajor, oldChannel, out var newChannel, out changedNote) &&
+                    !string.IsNullOrEmpty(newChannel))
+                {
+                    SwitchLoadedChannels(loaded, newChannel!);
+                    Console.Error.WriteLine($"[tekla] reconnect: {changedNote}");
+                }
+                else if (changedNote != null &&
+                         changedNote.IndexOf("multiple Tekla.Structures.Model", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    message = "Could not reconnect safely (" + reason + "): " + changedNote;
+                    Console.Error.WriteLine("[tekla] reconnect refused (ambiguous): " + message);
+                    return false;
+                }
+            }
+
             var renewed = new List<string>();
             foreach (var (assemblyName, ns) in ReconnectableClients)
             {
@@ -232,11 +256,238 @@ public static class TeklaRemotingChannel
                 }
             }
 
-            LastReconnect = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} reconnected ({reason}): {string.Join(", ", renewed)}";
+            LastReconnect = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} reconnected ({reason}): {string.Join(", ", renewed)}" +
+                            (changedNote != null ? " [" + changedNote + "]" : "");
             Console.Error.WriteLine("[tekla] " + LastReconnect);
             message = LastReconnect;
             return true;
         }
+    }
+
+    /// <summary>List all running Tekla Structures processes and (on 2021–2023) published IPC channels (issue #53).</summary>
+    public static TeklaInstanceListResult ListInstances()
+    {
+        var compiled = TeklaAssemblyResolver.CompiledVersion;
+        var major = compiled?.Major;
+        var result = new TeklaInstanceListResult
+        {
+            CompiledTeklaVersion = compiled?.ToString(),
+            SwitchingSupported = SupportsReconnect,
+            Backend = "Tekla",
+        };
+        string? currentChannel = null;
+        var pipes = ListPublishedTeklaPipes();
+        lock (Gate)
+        {
+            try { currentChannel = ReadModelChannel(); } catch { }
+        }
+        result.CurrentChannel = currentChannel;
+
+        var candidatePids = new List<int>();
+        var raw = new List<TeklaInstanceInfo>();
+        try
+        {
+            foreach (var process in System.Diagnostics.Process.GetProcessesByName("TeklaStructures"))
+            {
+                using (process)
+                {
+                    var info = new TeklaInstanceInfo
+                    {
+                        Pid = process.Id,
+                        SwitchingSupported = SupportsReconnect,
+                    };
+                    try { info.WindowTitle = process.MainWindowTitle ?? ""; } catch { }
+                    try { info.StartedAt = process.StartTime.ToString("yyyy-MM-dd HH:mm:ss"); } catch { }
+                    try
+                    {
+                        var module = process.MainModule;
+                        info.ExecutablePath = module?.FileName ?? "";
+                        info.FileVersion = module?.FileVersionInfo.FileVersion ?? "";
+                        info.MajorVersion = module?.FileVersionInfo.FileMajorPart;
+                    }
+                    catch { }
+                    info.MatchesBuildVersion = major is int m && info.MajorVersion is int f && f == m;
+                    if (info.MatchesBuildVersion || !info.MajorVersion.HasValue)
+                        candidatePids.Add(info.Pid);
+
+                    if (info.MajorVersion is int mv && !RemotingChannelNames.NamesItsOwnChannels(mv))
+                    {
+                        var pidTag = "-" + info.Pid + ":";
+                        info.PublishedChannels = pipes
+                            .Where(p => p.IndexOf(pidTag, StringComparison.OrdinalIgnoreCase) >= 0)
+                            .ToList();
+                    }
+                    raw.Add(info);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            result.Message = "Could not enumerate Tekla processes: " + ErrorText.Flatten(ex);
+        }
+
+        if (candidatePids.Count > 0 && !RemotingChannelNames.NamesItsOwnChannels(major))
+        {
+            var resolvedPid = RemotingChannelNames.ResolveInstancePid(currentChannel, pipes, candidatePids, out _);
+            result.CurrentPid = resolvedPid;
+            foreach (var item in raw)
+            {
+                item.IsCurrentTarget = resolvedPid.HasValue && item.Pid == resolvedPid.Value;
+                if (item.PublishedChannels.Count == 0 && item.MatchesBuildVersion)
+                {
+                    var plainPipes = pipes.Where(p =>
+                        p.IndexOf("Tekla.Structures.Model-", StringComparison.OrdinalIgnoreCase) == 0 &&
+                        candidatePids.All(other => p.IndexOf("-" + other + ":", StringComparison.OrdinalIgnoreCase) < 0) &&
+                        (major is not int cm || p.EndsWith(":" + cm + ".0.0.0", StringComparison.OrdinalIgnoreCase) || p.IndexOf(":" + cm + ".", StringComparison.OrdinalIgnoreCase) >= 0)).ToList();
+                    if (item.IsCurrentTarget && plainPipes.Count == 1)
+                        item.PublishedChannels = plainPipes;
+                }
+            }
+        }
+        else if (candidatePids.Count == 1)
+        {
+            result.CurrentPid = candidatePids[0];
+            var single = raw.FirstOrDefault(r => r.Pid == candidatePids[0]);
+            if (single != null) single.IsCurrentTarget = true;
+        }
+
+        result.Instances = raw.OrderBy(i => i.Pid).ToList();
+        if (!SupportsReconnect)
+            result.Message = "This build targets Tekla " + (major?.ToString() ?? "2024+") +
+                             " (Trimble.Remoting). In-process instance switching is supported on Tekla 2021–2023 only; " +
+                             "for multiple 2024+ instances run one MCP server per instance with TEKLA_MCP_CHANNEL.";
+        return result;
+    }
+
+    /// <summary>Switch the bound Tekla 2021–2023 instance by PID or explicit Model channel name (issue #53).</summary>
+    public static SelectInstanceResult SelectInstance(int? pid, string? channel, string? expectedModelPath)
+    {
+        var result = new SelectInstanceResult { Backend = "Tekla" };
+        if (!SupportsReconnect)
+        {
+            result.Message = "In-process instance switching is supported on Tekla 2021–2023 (IPC named pipes) only. " +
+                             "Tekla 2024+ uses Trimble.Remoting — launch a separate MCP server per Tekla instance " +
+                             "with TEKLA_MCP_CHANNEL set, or close the other instance.";
+            return result;
+        }
+
+        lock (Gate)
+        {
+            var pipes = ListPublishedTeklaPipes();
+            var compiledMajor = TeklaAssemblyResolver.CompiledVersion?.Major;
+            var modelPipes = pipes
+                .Where(p => p.StartsWith("Tekla.Structures.Model-", StringComparison.OrdinalIgnoreCase) &&
+                            (compiledMajor is not int cm || p.IndexOf(":" + cm + ".", StringComparison.OrdinalIgnoreCase) >= 0))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            string? targetChannel = null;
+            if (!string.IsNullOrWhiteSpace(channel))
+            {
+                targetChannel = channel!.Trim();
+                if (!modelPipes.Contains(targetChannel, StringComparer.OrdinalIgnoreCase))
+                {
+                    result.Message = $"Channel '{targetChannel}' is not currently published. Published Model channels: [{string.Join(", ", modelPipes)}].";
+                    return result;
+                }
+            }
+            else if (pid is int targetPid)
+            {
+                var pidMatches = modelPipes
+                    .Where(p => p.IndexOf("-" + targetPid + ":", StringComparison.OrdinalIgnoreCase) >= 0)
+                    .ToList();
+                if (pidMatches.Count == 1)
+                    targetChannel = pidMatches[0];
+                else if (modelPipes.Count == 1)
+                {
+                    var candidatePids = ListMatchingPids(compiledMajor);
+                    var resolved = RemotingChannelNames.ResolveInstancePid(modelPipes[0], pipes, candidatePids, out _);
+                    if (resolved == targetPid) targetChannel = modelPipes[0];
+                }
+                if (targetChannel == null)
+                {
+                    result.Message = $"Could not uniquely resolve Model channel for PID {targetPid}. Published Model channels: [{string.Join(", ", modelPipes)}].";
+                    return result;
+                }
+            }
+            else
+            {
+                result.Message = "Provide either pid or channel.";
+                return result;
+            }
+
+            var loaded = AppDomain.CurrentDomain.GetAssemblies();
+            var modelAsm = loaded.FirstOrDefault(a =>
+                string.Equals(a.GetName().Name, "Tekla.Structures.Model", StringComparison.Ordinal));
+            result.PreviousChannel = modelAsm != null ? ReadChannel(modelAsm, ModelRemoter) : null;
+            SwitchLoadedChannels(loaded, targetChannel);
+
+            try
+            {
+                foreach (var (assemblyName, ns) in ReconnectableClients)
+                {
+                    var asm = loaded.FirstOrDefault(a => string.Equals(a.GetName().Name, assemblyName, StringComparison.Ordinal));
+                    if (asm == null) continue;
+                    try { RecreateClient(asm, ns); }
+                    catch (Exception ex) when (assemblyName != "Tekla.Structures.Model")
+                    {
+                        Console.Error.WriteLine($"[tekla] select_instance: {assemblyName} not recreated: {ErrorText.Flatten(ex)}");
+                    }
+                }
+                var info = new TSM.Model().GetInfo();
+                result.ModelName = info.ModelName ?? "";
+                result.ModelPath = info.ModelPath ?? "";
+                result.Channel = targetChannel;
+                result.Pid = pid ?? RemotingChannelNames.ResolveInstancePid(targetChannel, pipes, ListMatchingPids(compiledMajor), out _);
+                if (!string.IsNullOrWhiteSpace(expectedModelPath) &&
+                    !ModelPaths.Same(expectedModelPath, result.ModelPath))
+                {
+                    result.Selected = false;
+                    result.Message = $"Switched to channel '{targetChannel}', but open model path '{result.ModelPath}' does not match expectedModelPath '{expectedModelPath}'.";
+                    return result;
+                }
+                result.Selected = true;
+                LastReconnect = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} switched to {targetChannel}";
+                result.Message = $"Switched to '{targetChannel}' ({result.ModelName}).";
+                return result;
+            }
+            catch (Exception ex)
+            {
+                result.Selected = false;
+                result.Message = "Failed to switch instance: " + ErrorText.Flatten(ex);
+                return result;
+            }
+        }
+    }
+
+    private static void SwitchLoadedChannels(Assembly[] loaded, string newModelChannel)
+    {
+        var suffix = RemotingChannelNames.SessionSuffixOf(newModelChannel);
+        if (suffix != null) Environment.SetEnvironmentVariable("SESSIONNAME", suffix);
+        foreach (var (assemblyName, ns) in ReconnectableClients)
+        {
+            var asm = loaded.FirstOrDefault(a => string.Equals(a.GetName().Name, assemblyName, StringComparison.Ordinal));
+            if (asm == null) continue;
+            var mapped = RemotingChannelNames.WithAssembly(newModelChannel, "Tekla.Structures.Model", assemblyName);
+            if (!string.IsNullOrEmpty(mapped))
+                PatchChannel(asm, ns + ".Remoter", mapped!);
+        }
+    }
+
+    private static List<int> ListMatchingPids(int? major)
+    {
+        var list = new List<int>();
+        foreach (var p in System.Diagnostics.Process.GetProcessesByName("TeklaStructures"))
+        {
+            using (p)
+            {
+                int? fileMajor = null;
+                try { fileMajor = p.MainModule?.FileVersionInfo.FileMajorPart; } catch { }
+                if (major is int m && fileMajor is int f && f != m) continue;
+                list.Add(p.Id);
+            }
+        }
+        return list;
     }
 
     private static void RecreateClient(Assembly assembly, string ns)

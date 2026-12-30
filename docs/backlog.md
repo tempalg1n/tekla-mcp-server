@@ -383,6 +383,47 @@ Left:
 - **F12:** improve `SheetLocator` edge detection in `tekla_capture_drawing` on dark-background
   assembly drawings where the whole sheet is visible.
 
+### Shipped in v0.10.0 (2026-12-30)
+
+- **Includes all `v0.9.2` changes** (#58, #59, #54 items 3 & 5, #56 selection fallback &
+  connection-error propagation, #47, #48 §11, #25 §2 export fields & §3 `ReferenceModel` pre-filter)
+  plus:
+  - **#60 Block 1:** native `GetObjectsByBoundingBox` + `phase` filtering (`tekla_find_objects`,
+    `tekla_count_objects`, `tekla_find_connections`); multiline/symbol/font-preserving `SetMarkText`
+    and `contentElements`; drawing `Text` `placing='fixed'`, `anchor` alignment and font overrides;
+    `Mark` `attributeFile` via `MarkAttributes(related, file)`; direct `SectionMark`/`DetailMark`
+    `markName` rename; `phase` and numbering series writes with read-back verification; drawing font
+    audit/override; plate corner chamfers.
+  - **#60 Block 2 & #48 §2/#25 §5:** `tekla_get_project_info`, `tekla_transform_drawing_points`,
+    `tekla_create_drawing_table`, `tekla_get_drawing_view_bom`, `tekla_list_fasteners`,
+    `tekla_create_bolt_group`, `tekla_modify_bolt_group` (full `dx`/`dy` replacement),
+    `tekla_create_weld`, `tekla_modify_weld`.
+  - **#48 §5 & §3 + `skills/`:** `TEKLA_MCP_COMPACT=1` + `tekla_describe_tool`, `tekla_export_ifc`
+    (Tekla 2022+), and field-proven `skills/tekla-large-models`.
+  - **Wave 2 (`v0.10.0` complete — 150 tools):**
+    - **#51 (Rebar / КЖ):** `tekla_list_rebars`, `tekla_rebar_schedule`,
+      `tekla_create_rebar_group`, `tekla_create_rebar_mesh`, `tekla_modify_rebars`.
+    - **#29 (GA view filter attributes):** `tekla_get_view_attributes`,
+      `tekla_save_view_attributes` (CP1251 + UTF-8 XML `.vi`, `.vi.filter`, `.vi.npfilter` with
+      session-cache overwrite guard).
+    - **#25 §§1/3/4/8 & #54:** `object_group` input kind on `tekla_create_component`,
+      `tekla_get_component`, `tekla_modify_component`, `tekla_list_reference_models`,
+      `tekla_resolve_ids`, `tekla_list_base_points`, `geometryStatus`, base-point lookup in
+      `TryFillFromIfcFile`, and `tekla_convert_reference_objects`.
+    - **#20 & #53:** single-pipe changed-channel reconnect, `tekla_list_instances`,
+      `tekla_select_instance` (2021–2023 named pipes; honest refusal on 2024+).
+    - **#48 §§4/6:** `apiConnected`/`modelReady`/`sessionLabel`/`activeOperations`,
+      `TEKLA_MCP_SESSION_LABEL` in `MCP_ORIGIN`, busy write guard, and `tekla_export_wireframe`.
+    - **#24 Stage 1:** `tekla_read_organizer_template`, `tekla_read_organizer_category`,
+      `tekla_analyze_organizer_scope` (read-only XML interop).
+- **Rejected or API-blocked (not hacked):** `tekla_copy_objects` (#48 §1 — `Operation.CopyObject`
+  duplicates fasteners and leaks orphan `ControlPoint`s), #50 (model-view dimension text color),
+  #56 `AddPartMarks` (macro-only), #57 (cross-drawing view copy), #25 §6 (revision table
+  create/modify).
+- **Still future:** #24 Stage 2 (Organizer write), #48 §7 numbering macro design, #48 §8–§10,
+  `Trimble.Remoting` reconnect/instance switching on Tekla 2024+, and ContourPlate thickness-only
+  filter warning detail (#29).
+
 ---
 
 ## Tool annotations and read-only mode (2026-10-16)

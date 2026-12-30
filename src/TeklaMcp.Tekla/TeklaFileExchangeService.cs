@@ -112,6 +112,232 @@ public sealed partial class TeklaModelService
         return UdaImportRunner.Run(policy, request, BackendName, new TeklaUdaImportTarget(model));
     }
 
+    public IfcExportResult ExportIfc(IfcExportRequest request, bool apply)
+    {
+        request = request ?? new IfcExportRequest();
+        var scope = (request.Scope ?? "all").Trim().ToLowerInvariant();
+        var result = new IfcExportResult
+        {
+            Operation = "export_ifc",
+            Applied = apply,
+            Scope = scope,
+            Path = (request.Path ?? "").Trim(),
+            Backend = BackendName,
+        };
+        if (scope != "all" && scope != "selection" && scope != "guids")
+        {
+            result.Outcome = apply ? WriteOutcome.NotWritten : WriteOutcome.Planned;
+            result.Message = "scope must be 'all', 'selection', or 'guids'.";
+            return result;
+        }
+
+        TSM.Model model;
+        try
+        {
+            model = GetConnectedModel();
+            RequireOpenModel();
+        }
+        catch (Exception ex)
+        {
+            result.Outcome = apply ? WriteOutcome.NotWritten : WriteOutcome.Planned;
+            result.Message = ErrorText.Flatten(ex);
+            return result;
+        }
+
+        var policy = FilePathPolicy.FromEnvironment(TryGetModelFolder(model));
+        if (!policy.TryResolveForWrite(request.Path, FilePathPolicy.IfcExtensions, out var fullPath, out var pathError))
+        {
+            result.Outcome = apply ? WriteOutcome.NotWritten : WriteOutcome.Planned;
+            result.Message = pathError;
+            return result;
+        }
+        result.Path = fullPath;
+
+        var opType = typeof(TSM.Operations.Operation);
+        var hasIfc4All = FindIfc4Method(opType, "CreateIFC4ExportFromAll", 8) != null;
+        if (!hasIfc4All)
+        {
+            result.Outcome = apply ? WriteOutcome.NotWritten : WriteOutcome.Planned;
+            result.Message = "IFC4 Open API export requires Tekla Structures 2022 or newer (not available in Tekla 2021).";
+            return result;
+        }
+
+        if (!apply)
+        {
+            if (scope == "guids")
+            {
+                result.ExportedCount = (request.Guids ?? new List<string>())
+                    .Count(g => TrySelectObjectByGuid(model, g) != null);
+            }
+            else if (scope == "selection")
+            {
+                result.ExportedCount = new global::Tekla.Structures.Model.UI.ModelObjectSelector()
+                    .GetSelectedObjects().GetSize();
+            }
+            result.Outcome = WriteOutcome.Planned;
+            result.Message = $"Preview: would run IFC4 export ({scope}) to '{fullPath}'.";
+            return result;
+        }
+
+        try
+        {
+            var viewType = ParseIfcEnum(opType, "IFCExportViewTypeEnum", request.ViewType, "REFERENCE_VIEW");
+            var basePoint = ParseIfcEnum(opType, "ExportBasePoint", request.BasePoint, "GLOBAL");
+            var flagsType = opType.GetNestedType("IFCExportFlags");
+            var flags = flagsType != null ? Activator.CreateInstance(flagsType) : null;
+            if (flags != null && flagsType != null)
+            {
+                SetIfcFlag(flagsType, flags, "IsBoltsEnabled", request.ExportBolts);
+                SetIfcFlag(flagsType, flags, "IsWeldsEnabled", request.ExportWelds);
+                SetIfcFlag(flagsType, flags, "IsGridsEnabled", request.ExportGrids);
+                SetIfcFlag(flagsType, flags, "IsRebarsEnabled", request.ExportRebars);
+                SetIfcFlag(flagsType, flags, "IsAssembliesEnabled", request.ExportAssemblies);
+                SetIfcFlag(flagsType, flags, "IncludeAssemblyHierarchy", request.ExportAssemblies);
+            }
+            IEnumerable<string> psets = request.PropertySets != null && request.PropertySets.Count > 0
+                ? request.PropertySets
+                : new List<string>();
+            var basePointGuid = request.BasePointGuid ?? "";
+            const string exportLayers = "__Name__";
+            const string objectColoring = "ByObjectClass";
+
+            // Note: Tekla IFC4 API expects output path without duplicating .ifc in some versions;
+            // we pass fullPath directly and check both fullPath and fullPath + ".ifc".
+            var beforeBytes = System.IO.File.Exists(fullPath) ? new System.IO.FileInfo(fullPath).LastWriteTimeUtc : (DateTime?)null;
+            bool ok;
+            if (scope == "all")
+            {
+                var method = FindIfc4Method(opType, "CreateIFC4ExportFromAll", 8)!;
+                ok = (bool)method.Invoke(null, new object?[]
+                {
+                    fullPath, viewType, psets, basePoint, exportLayers, objectColoring, flags, basePointGuid,
+                })!;
+            }
+            else
+            {
+                var selector = new global::Tekla.Structures.Model.UI.ModelObjectSelector();
+                var previousSelection = new ArrayList();
+                var prevEn = selector.GetSelectedObjects();
+                while (prevEn.MoveNext())
+                    if (prevEn.Current != null) previousSelection.Add(prevEn.Current);
+
+                try
+                {
+                    if (scope == "guids")
+                    {
+                        var chosen = new ArrayList();
+                        foreach (var guid in (request.Guids ?? new List<string>()).Distinct(StringComparer.OrdinalIgnoreCase))
+                        {
+                            var mo = TrySelectObjectByGuid(model, guid);
+                            if (mo != null) chosen.Add(mo);
+                        }
+                        if (chosen.Count == 0)
+                            throw new InvalidOperationException("No model objects matched the requested guids.");
+                        selector.Select(chosen);
+                        result.ExportedCount = chosen.Count;
+                    }
+                    else
+                    {
+                        result.ExportedCount = previousSelection.Count;
+                    }
+
+                    var asmMethod = request.IncludeAssemblies
+                        ? FindIfc4Method(opType, "CreateIFC4ExportFromSelectedAndTheirAssemblies", 10)
+                        : null;
+                    if (asmMethod != null)
+                    {
+                        var verType = opType.GetNestedType("IFCExportVersionEnum");
+                        var ver = verType != null ? Enum.Parse(verType, "IFC4") : null;
+                        ok = (bool)asmMethod.Invoke(null, new object?[]
+                        {
+                            fullPath, viewType, ver, new List<string>(), psets, basePoint, exportLayers, objectColoring, flags, basePointGuid,
+                        })!;
+                    }
+                    else
+                    {
+                        if (request.IncludeAssemblies)
+                            result.Warnings.Add("CreateIFC4ExportFromSelectedAndTheirAssemblies is unavailable on this Tekla version; used CreateIFC4ExportFromSelected.");
+                        var method = FindIfc4Method(opType, "CreateIFC4ExportFromSelected", 8)!;
+                        ok = (bool)method.Invoke(null, new object?[]
+                        {
+                            fullPath, viewType, psets, basePoint, exportLayers, objectColoring, flags, basePointGuid,
+                        })!;
+                    }
+                }
+                finally
+                {
+                    if (scope == "guids")
+                    {
+                        try { selector.Select(previousSelection); } catch { }
+                    }
+                }
+            }
+
+            var actualPath = System.IO.File.Exists(fullPath)
+                ? fullPath
+                : System.IO.File.Exists(fullPath + ".ifc")
+                    ? fullPath + ".ifc"
+                    : fullPath;
+            if (!ok || !System.IO.File.Exists(actualPath))
+            {
+                result.Outcome = ok ? WriteOutcome.Unknown : WriteOutcome.NotWritten;
+                result.Message = ok
+                    ? $"Tekla returned true from IFC4 export, but '{actualPath}' was not found on disk."
+                    : "Tekla rejected IFC4 export.";
+                return result;
+            }
+            var fi = new System.IO.FileInfo(actualPath);
+            if (beforeBytes.HasValue && actualPath == fullPath && fi.LastWriteTimeUtc == beforeBytes.Value && fi.Length == 0)
+            {
+                result.Outcome = WriteOutcome.Unknown;
+                result.Message = "Target file did not update during IFC4 export.";
+                return result;
+            }
+            result.Path = actualPath;
+            result.FileSizeBytes = fi.Length;
+            using (var stream = System.IO.File.OpenRead(actualPath))
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+                result.Sha256 = BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+            try { result.ModelHasUnsavedChanges = !new TSM.ModelHandler().IsModelSaved(); } catch { }
+            result.Outcome = WriteOutcome.Committed;
+            result.Message = $"IFC4 export written ({fi.Length} bytes).";
+            return result;
+        }
+        catch (Exception ex)
+        {
+            result.Errors.Add(ErrorText.Flatten(ex));
+            result.Outcome = WriteOutcome.Unknown;
+            result.Message = ErrorText.Flatten(ex);
+            return result;
+        }
+    }
+
+    private static System.Reflection.MethodInfo? FindIfc4Method(Type opType, string name, int paramCount) =>
+        opType.GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
+            .FirstOrDefault(m => m.Name == name && m.GetParameters().Length == paramCount);
+
+    private static object ParseIfcEnum(Type opType, string nestedTypeName, string? raw, string defaultMember)
+    {
+        var enumType = opType.GetNestedType(nestedTypeName)
+            ?? throw new InvalidOperationException("Missing Tekla enum: " + nestedTypeName);
+        var normalized = (raw ?? "").Trim().Replace('-', '_').Replace(' ', '_').ToUpperInvariant();
+        if (normalized.Length == 0) normalized = defaultMember;
+        return Enum.Parse(enumType, normalized, ignoreCase: true);
+    }
+
+    private static void SetIfcFlag(Type flagsType, object instance, string memberName, bool value)
+    {
+        var field = flagsType.GetField(memberName);
+        if (field != null && field.FieldType == typeof(bool))
+        {
+            field.SetValue(instance, value);
+            return;
+        }
+        var prop = flagsType.GetProperty(memberName);
+        if (prop != null && prop.CanWrite && prop.PropertyType == typeof(bool))
+            prop.SetValue(instance, value);
+    }
+
     // ------------------------------------------------------------------- sources ----
 
     private static IEnumerable<DataRow> StreamPartRows(
@@ -243,6 +469,78 @@ public sealed partial class TeklaModelService
                     record.StartPoint = contour[0];
                     record.EndPoint = contour[contour.Count - 1];
                 }
+            }
+        }
+
+        if (fieldSet.NeedsPartPos)
+        {
+            var partPos = "";
+            if (mo.GetReportProperty("PART_POS", ref partPos) && partPos.Length > 0)
+                record.PartPos = partPos;
+        }
+
+        if (fieldSet.NeedsNumberingSeries)
+        {
+            try
+            {
+                if (part != null)
+                {
+                    if (part.PartNumber != null)
+                    {
+                        record.PartPrefix = part.PartNumber.Prefix ?? "";
+                        record.PartStartNumber = part.PartNumber.StartNumber;
+                    }
+                    if (part.AssemblyNumber != null)
+                    {
+                        record.AssemblyPrefix = part.AssemblyNumber.Prefix ?? "";
+                        record.AssemblyStartNumber = part.AssemblyNumber.StartNumber;
+                    }
+                }
+                else if (mo is TSM.Assembly asmNum && asmNum.AssemblyNumber != null)
+                {
+                    record.AssemblyPrefix = asmNum.AssemblyNumber.Prefix ?? "";
+                    record.AssemblyStartNumber = asmNum.AssemblyNumber.StartNumber;
+                }
+            }
+            catch
+            {
+                // Keep nullable fields unset when an object type rejects numbering series reads.
+            }
+        }
+
+        if (fieldSet.NeedsPhase)
+        {
+            try
+            {
+                if (mo.GetPhase(out var phase) && phase != null)
+                    record.Phase = phase.PhaseNumber;
+            }
+            catch
+            {
+                // Phase is unavailable on some object types.
+            }
+        }
+
+        if (fieldSet.NeedsAssemblyHierarchy)
+        {
+            try
+            {
+                TSM.Assembly? owner = part != null ? part.GetAssembly() : mo as TSM.Assembly;
+                if (owner != null)
+                {
+                    record.OwnerAssemblyGuid = ModelGuid(owner);
+                    record.OwnerAssemblyId = owner.Identifier.ID;
+                    var mainPart = owner.GetMainPart();
+                    if (mainPart != null)
+                        record.MainPartGuid = ModelGuid(mainPart);
+                    var parent = owner.GetAssembly();
+                    if (parent != null)
+                        record.ParentAssemblyGuid = ModelGuid(parent);
+                }
+            }
+            catch
+            {
+                // Best-effort assembly hierarchy.
             }
         }
 

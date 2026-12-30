@@ -34,14 +34,18 @@ if (toolsetsError != null)
     Console.Error.WriteLine("[tekla-mcp] " + toolsetsError);
     return 2;
 }
-TeklaMcp.Server.ServerMode.Configure(readOnly, toolsets);
+var compact = ToolExposure.ParseCompact(
+    Environment.GetEnvironmentVariable(ToolExposure.CompactVariable), out var compactWarning);
+if (compactWarning != null) Console.Error.WriteLine("[tekla-mcp] " + compactWarning);
+TeklaMcp.Server.ServerMode.Configure(readOnly, toolsets, compact);
 var allTools = TeklaMcp.Server.ToolRegistration.Discover();
 var servedTools = TeklaMcp.Server.ToolRegistration.Select(allTools, readOnly, toolsets);
-if (readOnly || toolsets != null)
+if (readOnly || toolsets != null || compact)
     Console.Error.WriteLine(
         "[tekla-mcp] serving " + servedTools.Count + " of " + allTools.Count + " tools" +
         (readOnly ? "; read-only mode (" + ToolExposure.ReadOnlyVariable + ")" : "") +
-        (toolsets != null ? "; toolsets " + string.Join(",", toolsets) : "") + ".");
+        (toolsets != null ? "; toolsets " + string.Join(",", toolsets) : "") +
+        (compact ? "; compact descriptions (" + ToolExposure.CompactVariable + ")" : "") + ".");
 
 // The server has no appsettings/user-secrets dependency. Disabling generic-host defaults keeps
 // stdio startup deterministic and avoids host configuration/file-watcher stalls when a net8
@@ -191,7 +195,7 @@ var informationalVersion = System.Reflection.Assembly.GetExecutingAssembly()
     .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
     .OfType<System.Reflection.AssemblyInformationalVersionAttribute>()
     .FirstOrDefault()?.InformationalVersion;
-var serverVersion = (informationalVersion ?? "0.9.1").Split('+')[0];
+var serverVersion = (informationalVersion ?? "0.10.0").Split('+')[0];
 
 builder.Services
     .AddMcpServer(options =>
@@ -203,11 +207,11 @@ builder.Services
             Version = serverVersion,
         };
         // A reduced tool surface is announced first: the regular text names tools that may be missing.
-        options.ServerInstructions = ToolExposure.DescribeMode(readOnly, toolsets) + serverInstructions;
+        options.ServerInstructions = ToolExposure.DescribeMode(readOnly, toolsets, compact) + serverInstructions;
     })
     .WithStdioServerTransport()
     // The [McpServerTool] methods of this assembly that the operator's switches allow (ToolRegistration).
-    .WithSelectedTools(servedTools)
+    .WithSelectedTools(servedTools, compact)
     // Pass the real exception text to the agent instead of the SDK's bare
     // "An error occurred invoking '<tool>'." (see ToolErrorFilter).
     .WithRequestFilters(filters => filters.AddCallToolFilter(

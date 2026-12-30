@@ -40,6 +40,21 @@ public sealed class ModelObjectInfo
     /// <summary>Assembly position number, when set.</summary>
     public string? AssemblyPos { get; set; }
 
+    /// <summary>Tekla phase number, when populated (issue #60 A1/A6).</summary>
+    public int? Phase { get; set; }
+
+    /// <summary>Part numbering series prefix, when populated (issue #60 A6).</summary>
+    public string? PartPrefix { get; set; }
+
+    /// <summary>Part numbering series start number, when populated (issue #60 A6).</summary>
+    public int? PartStartNumber { get; set; }
+
+    /// <summary>Assembly numbering series prefix, when populated (issue #60 A6).</summary>
+    public string? AssemblyPrefix { get; set; }
+
+    /// <summary>Assembly numbering series start number, when populated (issue #60 A6).</summary>
+    public int? AssemblyStartNumber { get; set; }
+
     /// <summary>Center X coordinate (mm) in model coordinate system, when available.</summary>
     public double? CenterX { get; set; }
 
@@ -95,4 +110,10 @@ public sealed class ModelObjectInfo
 
     /// <summary>External entity type such as IFCWINDOW, when available.</summary>
     public string? ExternalEntity { get; set; }
+
+    /// <summary>Original source filename for a ReferenceModel overlay, when available.</summary>
+    public string? ReferenceFilename { get; set; }
+
+    /// <summary>Active cached file path for a ReferenceModel overlay, when available.</summary>
+    public string? ReferenceActiveFilePath { get; set; }
 }

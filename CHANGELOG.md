@@ -7,6 +7,195 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-30
+
+Feature and reliability release combining the `v0.9.2` fixes
+([#58](https://github.com/tempalg1n/tekla-mcp-server/issues/58),
+[#59](https://github.com/tempalg1n/tekla-mcp-server/issues/59),
+[#54](https://github.com/tempalg1n/tekla-mcp-server/issues/54),
+[#56](https://github.com/tempalg1n/tekla-mcp-server/issues/56),
+[#47](https://github.com/tempalg1n/tekla-mcp-server/issues/47),
+[#48](https://github.com/tempalg1n/tekla-mcp-server/issues/48) §11,
+[#25](https://github.com/tempalg1n/tekla-mcp-server/issues/25) §2/§3) with the end-to-end 3D and GA
+drawing upgrades from [#60](https://github.com/tempalg1n/tekla-mcp-server/issues/60), first-class
+bolts & welds ([#48](https://github.com/tempalg1n/tekla-mcp-server/issues/48) §2,
+[#25](https://github.com/tempalg1n/tekla-mcp-server/issues/25) §5), IFC4 export & wireframe export
+([#48](https://github.com/tempalg1n/tekla-mcp-server/issues/48) §3/§6), compact tool-description
+mode ([#48](https://github.com/tempalg1n/tekla-mcp-server/issues/48) §5), reinforcement / КЖ
+([#51](https://github.com/tempalg1n/tekla-mcp-server/issues/51)), GA view filter attributes
+([#29](https://github.com/tempalg1n/tekla-mcp-server/issues/29)), component/reference/ID/base-point
+tools ([#25](https://github.com/tempalg1n/tekla-mcp-server/issues/25) §§1/3/4/8), multi-instance &
+changed-channel reconnect ([#20](https://github.com/tempalg1n/tekla-mcp-server/issues/20),
+[#53](https://github.com/tempalg1n/tekla-mcp-server/issues/53)), session/concurrency tracking
+([#48](https://github.com/tempalg1n/tekla-mcp-server/issues/48) §4), Organizer read-only XML interop
+([#24](https://github.com/tempalg1n/tekla-mcp-server/issues/24) Stage 1), IFC reference converter
+([#54](https://github.com/tempalg1n/tekla-mcp-server/issues/54)), and bundled field-proven Agent
+Skills (`skills/`). **150 tools** in total (66 read-only, 84 writers, 59 for drawings).
+
+### Added
+
+- **First-class bolts and welds** ([#60](https://github.com/tempalg1n/tekla-mcp-server/issues/60) B1,
+  [#48](https://github.com/tempalg1n/tekla-mcp-server/issues/48) §2,
+  [#25](https://github.com/tempalg1n/tekla-mcp-server/issues/25) §5):
+  `tekla_list_fasteners` (scoped by `partGuids`/`useSelection`), `tekla_create_bolt_group` /
+  `tekla_modify_bolt_group` (`BoltArray` with `bolt=false` holes-only, oversized/slotted holes,
+  `rotateSlots`, and full `boltDistX`/`boltDistY` clear-before-add replacement), and
+  `tekla_create_weld` / `tekla_modify_weld` (`shopWeld`, types/sizes/lengths/pitches, `aroundWeld`,
+  `position`, `placement`, fresh read-back).
+- **Reinforcement / КЖ** ([#51](https://github.com/tempalg1n/tekla-mcp-server/issues/51)):
+  `tekla_list_rebars`, `tekla_rebar_schedule` (aggregated by grade, diameter, optional class/name),
+  `tekla_create_rebar_group`, `tekla_create_rebar_mesh` (defaults empty `catalogName` to `"CUSTOM"`,
+  computes `Length`/`Width` for `rectangular`, sets hooks & `OnPlaneOffsets`), and
+  `tekla_modify_rebars`. `MapRebar` falls back to `LENGTH * NUMBER` when `LENGTH_TOTAL` is absent
+  and `WEIGHT` when `WEIGHT_TOTAL` is unavailable.
+- **GA view filter attributes (`.vi`, `.vi.filter`, `.vi.npfilter`)**
+  ([#29](https://github.com/tempalg1n/tekla-mcp-server/issues/29)):
+  `tekla_get_view_attributes` and `tekla_save_view_attributes` using byte-transparent CP1251 +
+  embedded raw UTF-8 XML preservation, `TITLE_OBJECT_GROUP` rule codec (`Enabled == "1"`, nested-paren
+  warning), and session-cache overwrite refusal suggesting a `_v2` name.
+- **Components, reference models, IDs & base points**
+  ([#25](https://github.com/tempalg1n/tekla-mcp-server/issues/25) §§1/3/4/8,
+  [#54](https://github.com/tempalg1n/tekla-mcp-server/issues/54)):
+  `object_group` (`AddInputObjects`) input kind in `tekla_create_component`,
+  `tekla_get_component`, `tekla_modify_component`, `tekla_list_reference_models` (2021-safe
+  reflection), `tekla_resolve_ids`, `tekla_list_base_points` (2021-safe `IsLocked` reflection),
+  `ReferenceGeometryInfo.GeometryStatus`, base-point lookup in `TryFillFromIfcFile`, and
+  `tekla_convert_reference_objects` (bulk IFC → native part converter with right-handed
+  `rotationOffset` computation).
+- **Multi-instance, readiness & concurrency tracking**
+  ([#20](https://github.com/tempalg1n/tekla-mcp-server/issues/20),
+  [#53](https://github.com/tempalg1n/tekla-mcp-server/issues/53),
+  [#48](https://github.com/tempalg1n/tekla-mcp-server/issues/48) §4):
+  `RemotingChannelNames.TryFindSingleChangedModelChannel` + safe single-pipe recovery in
+  `TeklaRemotingChannel.TryReconnect`; `tekla_list_instances` and `tekla_select_instance`
+  (2021–2023 named pipes; honest refusal on 2024+ `Trimble.Remoting`); `apiConnected`,
+  `modelReady`, `sessionLabel` (`TEKLA_MCP_SESSION_LABEL`), and `activeOperations` (excluding
+  `tekla_get_connection_info` itself) in `tekla_get_connection_info`; `MCP_ORIGIN` session labels;
+  and immediate busy rejection on overlapping writes in `ToolErrorFilter`.
+- **Organizer read-only XML interop & wireframe export**
+  ([#24](https://github.com/tempalg1n/tekla-mcp-server/issues/24) Stage 1,
+  [#48](https://github.com/tempalg1n/tekla-mcp-server/issues/48) §6):
+  `tekla_read_organizer_template` (`.propertytemplate`), `tekla_read_organizer_category`
+  (`.category`), `tekla_analyze_organizer_scope` (`source='model-api-via-template'` + `.db1`
+  fingerprint), and `tekla_export_wireframe` (spatial-hash node merge to JSON under
+  `FilePathPolicy`).
+- **Plate corner chamfers & `phase`/numbering-series writes**
+  ([#60](https://github.com/tempalg1n/tekla-mcp-server/issues/60) A6, B1):
+  `chamfers` (`"index:type:x[:y[:dz1[:dz2]]]; ..."`) on `tekla_create_plate`, plus optional `phase`,
+  `partPrefix`, `partStartNumber`, `assemblyPrefix` and `assemblyStartNumber` on part create/modify
+  tools with post-insert `SetPhase()` and `PartWriteCheck` verification.
+- **Native spatial & phase filtering**
+  ([#60](https://github.com/tempalg1n/tekla-mcp-server/issues/60) A1):
+  `bboxMin`/`bboxMax` (via native `GetObjectsByBoundingBox` inside `InGlobalWorkPlane`, drained
+  eagerly) and `phase` on `tekla_find_objects`, `tekla_count_objects` and `tekla_find_connections`.
+- **Project info, drawing point transform, table builder & view BOM**
+  ([#60](https://github.com/tempalg1n/tekla-mcp-server/issues/60) B2–B4):
+  `tekla_get_project_info` (`Model.GetProjectInfo()` + optional project UDAs),
+  `tekla_transform_drawing_points` (`model ↔ view ↔ sheet`), `tekla_create_drawing_table` (grid
+  lines + fixed anchored cell texts, up to 500 objects), and `tekla_get_drawing_view_bom`
+  (view-local parts, weights, phase, deduplicated bolts & welds).
+- **Drawing text placing/anchor, mark content, `markName` & font audit/override**
+  ([#60](https://github.com/tempalg1n/tekla-mcp-server/issues/60) A2–A5, B5):
+  `placing='fixed'|'free'`, 9-point `anchor`, `alignment` and font overrides on
+  `tekla_create_drawing_text`; multiline `\n` → `NewLineElement`, font preservation, inline
+  `{{symbol:file@index}}` tokens and structured `contentElements` on marks; `markName` direct rename
+  for `SectionMark`/`DetailMark`; `MarkAttributes(relatedModelObject, file)` fallback for GA mark
+  `attributeFile` loads; and `fontName`/`fontHeight`/`fontBold`/`fontItalic` audit fields + batch
+  overrides on `Text`, `Mark`, `LevelMark`, `DimensionSetBase`, `SectionMarkBase`, `DetailMark`
+  and `Grid`.
+- **IFC4 export** ([#48](https://github.com/tempalg1n/tekla-mcp-server/issues/48) §3):
+  `tekla_export_ifc` under `FilePathPolicy` (`.ifc`/`.ifczip`, `all`/`selection`/`guids`, Tekla
+  2022+ via reflection with clean refusal on 2021; returns `fileSizeBytes`, `sha256`,
+  `modelHasUnsavedChanges`).
+- **Compact description mode** ([#48](https://github.com/tempalg1n/tekla-mcp-server/issues/48) §5):
+  `TEKLA_MCP_COMPACT=1` trims tool descriptions to one line and strips schema parameter descriptions;
+  `tekla_describe_tool(name)` returns full documentation on demand (`serverCompact` in
+  `tekla_get_connection_info`).
+- **Agent Skills & GitHub hygiene:** bundled field-proven `skills/tekla-large-models/SKILL.md`
+  (`skills/README.md`) in every Windows `net48` release zip; updated `AGENTS.md`, `CONTRIBUTING.md`
+  and PR template with git branch/worktree hygiene and AI-agent workflow rules.
+- **Included `v0.9.2` additions:** drawing-level UDAs ([#59](https://github.com/tempalg1n/tekla-mcp-server/issues/59)),
+  `tekla_capture_view` `activate=true` & `ids`/`externalGuids`
+  ([#47](https://github.com/tempalg1n/tekla-mcp-server/issues/47)), `.db1` fingerprint
+  ([#48](https://github.com/tempalg1n/tekla-mcp-server/issues/48) §11), numbering-audit export
+  fields & `ReferenceModel` pre-filter ([#25](https://github.com/tempalg1n/tekla-mcp-server/issues/25) §2/§3),
+  and position overrides on `tekla_create_column`/`tekla_create_plate`
+  ([#54](https://github.com/tempalg1n/tekla-mcp-server/issues/54) item 3).
+
+### Fixed
+
+- Strict drawing/model selector validation and `tekla_find_drawing_issues` coverage fields
+  ([#58](https://github.com/tempalg1n/tekla-mcp-server/issues/58)).
+- Checked `SetCurrentTransformationPlane()` and `Model.CommitChanges()` returns via
+  `ModelWriteGuard` ([#58](https://github.com/tempalg1n/tekla-mcp-server/issues/58)).
+- `InGlobalWorkPlane` consistency across `SelectObjects`, `DeleteObjects`, `ModifyParts` preview
+  and connection tools ([#54](https://github.com/tempalg1n/tekla-mcp-server/issues/54) item 5).
+- `ReadSelectedDrawingObjects` `AutoFetch = false` fallback and `SafeMoveNext` connection-error
+  propagation ([#56](https://github.com/tempalg1n/tekla-mcp-server/issues/56)).
+- Raised `DrawingObjectBatchLimit` from `200` to `500` to match `DrawingTableBuilder.MaxObjects`.
+- `RebarMesh` validation runs before `progress.BeginWrite()`, avoiding false `unknown` outcomes on
+  missing client-side fields.
+
+### Rejected or API-blocked
+
+- **`tekla_copy_objects` ([#48](https://github.com/tempalg1n/tekla-mcp-server/issues/48) §1):**
+  live test on Tekla 2026 (`playground.db1`) showed `Operation.CopyObject` on parts alone silently
+  duplicates attached bolts and welds (`+13` objects), explicit fastener copies double them (`2×`),
+  and deleting them leaves orphan `ControlPoint` objects. Recorded in `docs/tekla-api-notes.md`.
+- **Model-view dimension text color ([#50](https://github.com/tempalg1n/tekla-mcp-server/issues/50)):**
+  no public `Model.UI.View` property in Open API.
+- **Drawing `Add Part Marks` ([#56](https://github.com/tempalg1n/tekla-mcp-server/issues/56)):**
+  no public Drawing API method (macro-only); `LeaderLinePlacing` fallback and PDF checks are
+  shipped.
+- **Copy drawing views between drawings ([#57](https://github.com/tempalg1n/tekla-mcp-server/issues/57)):**
+  no public Open API (`LinkedDrawingId` is an internal struct).
+- **Drawing revision table create/modify ([#25](https://github.com/tempalg1n/tekla-mcp-server/issues/25) §6):**
+  `DrawingInternal.RevisionMark` is an internal placeholder; `DisplayRevisionDialog` is modal UI.
+
+### Verified
+
+- **Unit tests:** `729/729` passed (`TeklaMcp.Tests`, `net8.0`, Release).
+- **MCP smoke (`TeklaMcp.Smoke`):** all 4 launches passed — `150` unique annotated tools, read-only
+  mode `66`, `drawings` toolset `68` (`59` drawings + `9` core), compact mode `14026/57258`
+  description chars + `tekla_describe_tool`.
+- **Compile matrix:** `TeklaMcp.sln` built cleanly with **0 warnings, 0 errors** across all 6 Tekla
+  versions (`2021.0.0`, `2022.0.10715`, `2023.0.1`, `2024.0.4`, `2025.0.0`, `2026.0.3`), bundling
+  `skills/tekla-large-models/SKILL.md` in `net48` output.
+- **Live Tekla 2026 (`playground.db1`):**
+  - Wave 1: compact mode (`serverCompact=true`, `0` param descriptions, `tekla_describe_tool`),
+    `tekla_get_project_info`, beam/plate creation with `phase`, numbering series & corner chamfers,
+    `tekla_modify_part` read-back (`verification.status=verified`) and `SetPhase(99)` missing-phase
+    error, `bboxMin`/`bboxMax` + `phase` queries, standard + slotted holes-only bolts,
+    `ModifyBoltGroup` `boltDistX` replacement (`[100,100] → [350]`), shop/site welds + modify,
+    `tekla_list_fasteners`, `tekla_export_ifc` (`10245` bytes, no double `.ifc`, SHA-256,
+    `modelHasUnsavedChanges=true`), GA drawing `#58`/`#59` regressions, fixed anchored `Text`
+    (`0.04 mm` left-edge accuracy, `GOST type A Tekla`), `tekla_create_drawing_table` (`16` objects),
+    `tekla_transform_drawing_points` (`0 mm` round-trip error), `tekla_get_drawing_view_bom` (`2` parts,
+    `372.051 kg`, `2` bolts, `2` welds, phases `10,20`), `Mark` newline/symbol/font + `standard` load +
+    empty-content wipe guard on missing `attributeFile`, and direct `SectionMark` `markName` rename.
+  - Wave 2: `tekla_get_connection_info` (`apiConnected=true`, `modelReady=true`,
+    `sessionLabel=live2026`, `activeOperations=[]`), `tekla_list_instances` (`count=2`,
+    `switchingSupported=false`), `tekla_select_instance` (honest 2021–2023 refusal),
+    `tekla_list_base_points`, `tekla_list_reference_models`, `tekla_resolve_ids` (`1/2`),
+    `tekla_create_rebar_group` (`16` bars, `18592.9 mm`, `11.472 kg`), `tekla_create_rebar_mesh`
+    (`8/8`, `CUSTOM`, `2750 mm`, `3.002 kg`), `tekla_list_rebars`, `tekla_rebar_schedule` (`17` bars,
+    `21.343 m`, `14.474 kg`), `tekla_modify_rebars`, `tekla_export_wireframe` (`2` nodes, `2` members,
+    `744` bytes), `tekla_get_component` (missing GUID), `tekla_create_component` `object_group`
+    preview, `tekla_convert_reference_objects` preview, Organizer template (`15` cols) / category
+    (`58` categories) / scope analysis (`2` matched, `.db1` fingerprint), and view attributes
+    `.vi`/`.vi.filter`/`.vi.npfilter` save/read/load on GA view + session-cache overwrite refusal
+    suggesting `_v2`.
+  - Baseline restored: `24` objects, `0` drawings, `1:Phase 1`, zero leftover temp files.
+
+### Known limitations
+
+- `tekla_export_ifc` requires Tekla Structures 2022 or newer (returns a clean refusal on 2021).
+- `tekla_select_instance` supports Tekla 2021–2023 (IPC named pipes) only; Tekla 2024+ returns an
+  honest refusal because of `Trimble.Remoting`.
+- `tekla_capture_view` new parameters (`activate=true`, `ids`, `externalGuids`) need an interactive
+  desktop session (shell runs see `MainWindowHandle=0`).
+- No live runs on Tekla 2021–2025 for `v0.10.0` (only Tekla 2026 was requested/tested).
+
 ## [0.9.1] - 2026-12-07
 
 Patch release addressing the Tekla 2026 field reports
@@ -1156,7 +1345,8 @@ Initial tagged release. Core MCP server and release automation.
 - UDA write tools require explicit `apply=true` to modify the model
 - Not affiliated with Trimble or Tekla Structures
 
-[Unreleased]: https://github.com/tempalg1n/tekla-mcp-server/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/tempalg1n/tekla-mcp-server/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/tempalg1n/tekla-mcp-server/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/tempalg1n/tekla-mcp-server/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/tempalg1n/tekla-mcp-server/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/tempalg1n/tekla-mcp-server/compare/v0.8.0...v0.8.1

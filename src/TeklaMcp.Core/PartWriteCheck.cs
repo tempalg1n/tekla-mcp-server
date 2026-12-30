@@ -54,6 +54,11 @@ public static class PartWriteCheck
             Material = !string.IsNullOrWhiteSpace(mod.Material) ? mod.Material! : current.Material,
             Finish = current.Finish,
             AssemblyPos = current.AssemblyPos,
+            Phase = mod.Phase ?? current.Phase,
+            PartPrefix = !string.IsNullOrWhiteSpace(mod.PartPrefix) ? mod.PartPrefix!.Trim() : current.PartPrefix,
+            PartStartNumber = mod.PartStartNumber ?? current.PartStartNumber,
+            AssemblyPrefix = !string.IsNullOrWhiteSpace(mod.AssemblyPrefix) ? mod.AssemblyPrefix!.Trim() : current.AssemblyPrefix,
+            AssemblyStartNumber = mod.AssemblyStartNumber ?? current.AssemblyStartNumber,
             LengthMm = current.LengthMm,
             WeightKg = current.WeightKg,
             StartX = current.StartX,
@@ -144,6 +149,32 @@ public static class PartWriteCheck
         Text("material", mod.Material, stored.Material, ignoreSpaces: false);
         Text("class", mod.Class, stored.Class, ignoreSpaces: false);
         Text("name", mod.Name, stored.Name, ignoreSpaces: false);
+        if (mod.Phase.HasValue && stored.Phase != mod.Phase.Value)
+            mismatches.Add(new FieldMismatch
+            {
+                Guid = guid,
+                Field = "phase",
+                Requested = mod.Phase.Value.ToString(CultureInfo.InvariantCulture),
+                Stored = stored.Phase?.ToString(CultureInfo.InvariantCulture) ?? "(not readable)",
+            });
+        Text("partPrefix", mod.PartPrefix, stored.PartPrefix ?? "", ignoreSpaces: false);
+        if (mod.PartStartNumber.HasValue && stored.PartStartNumber != mod.PartStartNumber.Value)
+            mismatches.Add(new FieldMismatch
+            {
+                Guid = guid,
+                Field = "partStartNumber",
+                Requested = mod.PartStartNumber.Value.ToString(CultureInfo.InvariantCulture),
+                Stored = stored.PartStartNumber?.ToString(CultureInfo.InvariantCulture) ?? "(not readable)",
+            });
+        Text("assemblyPrefix", mod.AssemblyPrefix, stored.AssemblyPrefix ?? "", ignoreSpaces: false);
+        if (mod.AssemblyStartNumber.HasValue && stored.AssemblyStartNumber != mod.AssemblyStartNumber.Value)
+            mismatches.Add(new FieldMismatch
+            {
+                Guid = guid,
+                Field = "assemblyStartNumber",
+                Requested = mod.AssemblyStartNumber.Value.ToString(CultureInfo.InvariantCulture),
+                Stored = stored.AssemblyStartNumber?.ToString(CultureInfo.InvariantCulture) ?? "(not readable)",
+            });
         Point("start", expectedStart, stored.StartX, stored.StartY, stored.StartZ, guid, mismatches);
         Point("end", expectedEnd, stored.EndX, stored.EndY, stored.EndZ, guid, mismatches);
         return mismatches;

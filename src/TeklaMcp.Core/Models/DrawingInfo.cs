@@ -72,6 +72,11 @@ public sealed class DrawingInfo
     public DateTime? IssuingDate { get; set; }
     public DateTime? OutputDate { get; set; }
     public string PlotFileName { get; set; } = "";
+    /// <summary>
+    /// Requested or modified drawing-level UDAs (issue #59). Null unless udaNames were requested
+    /// or the row came from tekla_modify_drawings with udaUpdates.
+    /// </summary>
+    public Dictionary<string, string>? Udas { get; set; }
 }
 
 /// <summary>Filter for the Tekla drawing list.</summary>
@@ -88,6 +93,10 @@ public sealed class DrawingQuery
     public bool? IsLocked { get; set; }
     public bool? IsReadyForIssue { get; set; }
     public bool SelectedOnly { get; set; }
+    /// <summary>Match only the currently open drawing in the drawing editor (issue #59).</summary>
+    public bool ActiveOnly { get; set; }
+    /// <summary>Optional drawing-level UDA names to read back on matching drawings (issue #59).</summary>
+    public List<string> UdaNames { get; set; } = new List<string>();
 }
 
 /// <summary>One view placed on the active drawing sheet.</summary>
@@ -215,6 +224,18 @@ public sealed class DrawingObjectInfo
     /// its model GUID/ID are in <see cref="ModelGuid"/>/<see cref="ModelId"/>.
     /// </summary>
     public string? RelatedObjectType { get; set; }
+
+    /// <summary>Font name when readable (issue #60 B5 audit).</summary>
+    public string? FontName { get; set; }
+
+    /// <summary>Font height in paper mm when readable (issue #60 B5 audit).</summary>
+    public double? FontHeight { get; set; }
+
+    /// <summary>Font bold flag when readable (issue #60 B5 audit).</summary>
+    public bool? FontBold { get; set; }
+
+    /// <summary>Font italic flag when readable (issue #60 B5 audit).</summary>
+    public bool? FontItalic { get; set; }
 }
 
 /// <summary>A drawing part's or bolt's model geometry in view display coordinates (issue #38).</summary>
@@ -326,7 +347,12 @@ public sealed class DrawingIssueGroup
 /// <summary>Heuristic QA report over drawing-list state.</summary>
 public sealed class DrawingQaReport
 {
+    /// <summary>Maximum drawings requested for the scan.</summary>
+    public int Limit { get; set; }
+    /// <summary>True when at least one additional drawing existed beyond <see cref="CheckedCount"/>.</summary>
+    public bool Truncated { get; set; }
     public int CheckedCount { get; set; }
     public List<DrawingIssueGroup> Issues { get; set; } = new List<DrawingIssueGroup>();
     public string Backend { get; set; } = "";
+    public string? Message { get; set; }
 }

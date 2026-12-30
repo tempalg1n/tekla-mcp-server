@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 
@@ -30,6 +31,9 @@ public sealed class DrawingModification
     public bool? IsLocked { get; set; }
     public bool? IsMasterDrawing { get; set; }
     public bool? IsReadyForIssue { get; set; }
+    /// <summary>Drawing-level UDA updates (issue #59); empty value clears a string UDA.</summary>
+    public Dictionary<string, string> UdaUpdates { get; set; } =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 }
 
 /// <summary>PDF/printer settings for a drawing print operation.</summary>
@@ -203,8 +207,42 @@ public sealed class DrawingObjectSpec
     public Point3D? LineEnd { get; set; }
     [Description("Marks: replace the content with this text.")]
     public string? ContentText { get; set; }
+    [Description("Marks: structured content elements (text, newline, symbol, property, uda).")]
+    public List<MarkContentElementSpec>? ContentElements { get; set; }
     [Description("Marks: copy the content of this existing mark ('id:id2' from tekla_list_drawing_objects).")]
     public string? CopyContentFromObjectId { get; set; }
+    [Description("Text objects: bbox anchor placed on the target point (top_left, middle_left, center, etc.).")]
+    public string? Anchor { get; set; }
+    [Description("Text objects: left, center, or right.")]
+    public string? Alignment { get; set; }
+    [Description("Text objects: font family name override.")]
+    public string? FontName { get; set; }
+    [Description("Text objects: font height in paper mm.")]
+    public double? FontHeight { get; set; }
+    [Description("Text objects: font bold override.")]
+    public bool? FontBold { get; set; }
+    [Description("Text objects: font italic override.")]
+    public bool? FontItalic { get; set; }
+}
+
+/// <summary>Structured element spec for mark content creation/editing (issue #60 A2).</summary>
+public sealed class MarkContentElementSpec
+{
+    /// <summary>text | newline | symbol | property | uda.</summary>
+    [Description("Element kind: text, newline, symbol, property, or uda.")]
+    public string Kind { get; set; } = "text";
+    [Description("Literal text for kind='text'.")]
+    public string? Text { get; set; }
+    [Description("Property or UDA name for kind='property' or 'uda'.")]
+    public string? Name { get; set; }
+    [Description("Symbol library file for kind='symbol' (e.g. 'gostsym').")]
+    public string? SymbolFile { get; set; }
+    [Description("Symbol index (0..255) for kind='symbol'.")]
+    public int? SymbolIndex { get; set; }
+    [Description("Optional font family name override.")]
+    public string? FontName { get; set; }
+    [Description("Optional font height override (paper mm).")]
+    public double? FontHeight { get; set; }
 }
 
 /// <summary>Batch edit/action over active-drawing objects selected by a query.</summary>
@@ -219,8 +257,20 @@ public sealed class DrawingObjectModification
     public Point3D? InsertionPoint { get; set; }
     /// <summary>Marks only: put the mark on a leader line starting here (object/view coordinates).</summary>
     public Point3D? LeaderStart { get; set; }
-    /// <summary>Marks only: replace the content with this text.</summary>
+    /// <summary>Marks only: replace the content with this text (supports \n and {{symbol:file@index}}).</summary>
     public string? ContentText { get; set; }
+    /// <summary>Marks only: structured content elements (text, newline, symbol, property, uda).</summary>
+    public List<MarkContentElementSpec>? ContentElements { get; set; }
+    /// <summary>SectionMark / DetailMark only: set MarkName directly by objectId (issue #60 A5).</summary>
+    public string? MarkName { get; set; }
+    /// <summary>Optional font family override (issue #60 B5).</summary>
+    public string? FontName { get; set; }
+    /// <summary>Optional font height override in paper mm (issue #60 B5).</summary>
+    public double? FontHeight { get; set; }
+    /// <summary>Optional font bold override (issue #60 B5).</summary>
+    public bool? FontBold { get; set; }
+    /// <summary>Optional font italic override (issue #60 B5).</summary>
+    public bool? FontItalic { get; set; }
     public bool Delete { get; set; }
 }
 

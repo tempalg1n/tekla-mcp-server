@@ -196,6 +196,54 @@ public static class RemotingChannelNames
     }
 
     /// <summary>
+    /// For Tekla 2021–2023 restarts where the published Model channel changed name (e.g.
+    /// <c>Model-Console:</c> ↔ <c>Model-:</c>, issue #20). Returns <c>true</c> only when
+    /// <paramref name="oldChannel"/> is absent AND exactly ONE Model pipe of
+    /// <paramref name="compiledMajor"/> exists. Refuses ambiguous multi-instance cases.
+    /// </summary>
+    public static bool TryFindSingleChangedModelChannel(
+        IEnumerable<string>? pipes,
+        int? compiledMajor,
+        string? oldChannel,
+        out string? newChannel,
+        out string? note)
+    {
+        newChannel = null;
+        note = null;
+        if (NamesItsOwnChannels(compiledMajor) || pipes is null) return false;
+
+        var candidates = pipes
+            .Where(p => !string.IsNullOrEmpty(p) &&
+                        string.Equals(AssemblyOf(p), "Tekla.Structures.Model", StringComparison.OrdinalIgnoreCase) &&
+                        (compiledMajor is not int major || MajorOf(p) == major))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        if (candidates.Count == 0)
+        {
+            note = "no Tekla.Structures.Model pipe of this version is currently published";
+            return false;
+        }
+        if (!string.IsNullOrEmpty(oldChannel) &&
+            candidates.Any(c => string.Equals(c, oldChannel, StringComparison.OrdinalIgnoreCase)))
+        {
+            newChannel = oldChannel;
+            return false; // unchanged channel name; normal reconnect path handles it
+        }
+        if (candidates.Count == 1)
+        {
+            newChannel = candidates[0];
+            note = $"Model channel changed from '{oldChannel ?? "(none)"}' to '{newChannel}'";
+            return true;
+        }
+
+        note = $"multiple Tekla.Structures.Model channels are published ({string.Join(", ", candidates)}); " +
+               "use tekla_list_instances and tekla_select_instance to choose the intended instance.";
+        return false;
+    }
+
+    /// <summary>
     /// The same channel for another assembly: swaps the leading assembly name and keeps the rest
     /// (session/product segments and version), which is how Tekla names its channels in both the
     /// 2021–2023 and the 2024+ formats. Null when <paramref name="channel"/> does not start with

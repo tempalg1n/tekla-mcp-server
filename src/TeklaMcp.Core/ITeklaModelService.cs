@@ -86,6 +86,9 @@ public interface ITeklaModelService
     /// </summary>
     NumberingStatus GetNumberingStatus(IReadOnlyList<string>? guids);
 
+    /// <summary>Read <c>Model.GetProjectInfo()</c> plus optional project UDAs (issue #60 B3).</summary>
+    ProjectInfoDto GetProjectInfo(IReadOnlyList<string>? udaNames = null);
+
     /// <summary>
     /// Count objects matching <paramref name="query"/> WITHOUT materializing them.
     /// Implementations should use the cheapest possible path (e.g. an enumerator size for
@@ -260,6 +263,12 @@ public interface ITeklaModelService
     /// </summary>
     ExportResult ExportReferenceObjectsToFile(ReferenceExportRequest request);
 
+    /// <summary>
+    /// Export the model (or selected/specified GUIDs) to an IFC4 file under the file-exchange
+    /// allow-list (issue #48 §3; Tekla 2022+). Preview unless <paramref name="apply"/>.
+    /// </summary>
+    IfcExportResult ExportIfc(IfcExportRequest request, bool apply);
+
     // -- Geometry / grids -----------------------------------------------------------------
 
     /// <summary>
@@ -387,10 +396,32 @@ public interface ITeklaModelService
     /// </summary>
     WriteResult CreateComponents(IReadOnlyList<ComponentSpec> specs, bool apply);
 
+    // -- Fasteners (bolts & welds; issues #25 §5, #48 §2, #60 B1) ---------------------------
+
+    /// <summary>Read bolt groups and welds attached to specified parts or current UI selection.</summary>
+    FastenerListResult GetFasteners(
+        IReadOnlyList<string>? partGuids,
+        bool useSelection,
+        bool includeBolts,
+        bool includeWelds,
+        int limit);
+
+    /// <summary>Create one <c>BoltArray</c>. Preview unless <paramref name="apply"/>.</summary>
+    FastenerWriteResult CreateBoltGroup(BoltGroupSpec spec, bool apply);
+
+    /// <summary>Modify an existing <c>BoltArray</c> (replacing dx/dy arrays cleanly). Preview unless <paramref name="apply"/>.</summary>
+    FastenerWriteResult ModifyBoltGroup(BoltGroupModification modification, bool apply);
+
+    /// <summary>Create one <c>Weld</c>. Preview unless <paramref name="apply"/>.</summary>
+    FastenerWriteResult CreateWeld(WeldSpec spec, bool apply);
+
+    /// <summary>Modify an existing <c>Weld</c>. Preview unless <paramref name="apply"/>.</summary>
+    FastenerWriteResult ModifyWeld(WeldModification modification, bool apply);
+
     // -- Drawings ---------------------------------------------------------------------------
 
     /// <summary>Probe the Drawing API and return the currently active drawing, if any.</summary>
-    DrawingStatusInfo GetDrawingStatus();
+    DrawingStatusInfo GetDrawingStatus(IReadOnlyList<string>? udaNames = null);
 
     /// <summary>List/filter drawing-list rows. Empty result means no matches.</summary>
     IReadOnlyList<DrawingInfo> FindDrawings(DrawingQuery query, int? limit = null);
@@ -476,6 +507,52 @@ public interface ITeklaModelService
         string operation,
         bool apply,
         int? limit = null);
+
+    /// <summary>Transform points between model, view and sheet coordinates for one active-drawing view (issue #60 B4).</summary>
+    DrawingPointTransformResult TransformDrawingPoints(DrawingPointTransformRequest request);
+
+    /// <summary>Read a view-local bill of materials (parts, weights, phase, bolts, welds) without scanning the model (issue #60 B3).</summary>
+    DrawingViewBomResult GetDrawingViewBom(DrawingViewBomRequest request);
+
+    // -- Instances (issues #53, #20) ---------------------------------------------------------
+
+    /// <summary>List running Tekla Structures processes and published channels (issue #53).</summary>
+    TeklaInstanceListResult ListInstances();
+
+    /// <summary>
+    /// Switch this server's bound Tekla instance by PID or channel name (Tekla 2021–2023 named pipes;
+    /// returns an honest refusal on Trimble.Remoting 2024+ builds).
+    /// </summary>
+    SelectInstanceResult SelectInstance(int? pid, string? channel, string? expectedModelPath);
+
+    // -- Reinforcement (issue #51) -----------------------------------------------------------
+
+    RebarListResult GetRebars(IReadOnlyList<string>? partGuids, bool useSelection, int limit);
+    RebarScheduleResult GetRebarSchedule(ObjectQuery query, IReadOnlyList<string>? partGuids, bool groupByName, bool groupByClass, int limit);
+    RebarWriteResult CreateRebarGroup(RebarGroupSpec spec, bool apply);
+    RebarWriteResult CreateRebarMesh(RebarMeshSpec spec, bool apply);
+    RebarWriteResult ModifyRebars(IReadOnlyList<RebarModification> mods, bool apply);
+
+    // -- GA view attributes & filters (issue #29) --------------------------------------------
+
+    ViewAttributesInfo GetViewAttributes(string name);
+    ViewAttributesSaveResult SaveViewAttributes(ViewAttributesSaveRequest request, bool apply);
+
+    // -- Components, references, IDs, base points (issue #25 §1/§3/§4, #54) ------------------
+
+    ComponentInspectResult InspectComponent(string guid, IReadOnlyList<string>? attributeNames, int childOffset, int childLimit);
+    ComponentModifyResult ModifyComponent(string guid, string? attributesFile, IReadOnlyList<ComponentAttributeSpec>? attributes, bool apply);
+    ReferenceModelInventoryResult ListReferenceModels(int limit);
+    IdResolutionResult ResolveIds(IReadOnlyList<int> ids);
+    BasePointListResult ListBasePoints();
+    ReferenceConvertResult ConvertReferenceObjects(ReferenceConvertRequest request, bool apply);
+
+    // -- Wireframe & Organizer XML (issues #48 §6, #24 Stage 1) ------------------------------
+
+    WireframeExportResult ExportWireframe(WireframeExportRequest request, bool apply);
+    TeklaMcp.Core.Organizer.OrganizerTemplateInfo ReadOrganizerTemplate(string path);
+    TeklaMcp.Core.Organizer.OrganizerCategoryTreeResult ReadOrganizerCategory(string path);
+    TeklaMcp.Core.Organizer.OrganizerAnalysisResult AnalyzeOrganizerScope(TeklaMcp.Core.Organizer.OrganizerAnalysisRequest request);
 
     // -- Script escape hatch ----------------------------------------------------------------
 

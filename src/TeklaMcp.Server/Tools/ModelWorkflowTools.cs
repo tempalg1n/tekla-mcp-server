@@ -34,8 +34,11 @@ public static class ModelWorkflowTools
         [Description("Exact value for generic attribute match (case-insensitive).")] string? attributeEquals = null,
         [Description("Substring value for generic attribute match (case-insensitive).")] string? attributeContains = null,
         [Description("With udaName: count objects whose UDA is UNSET or blank. Overrides udaEquals.")] bool udaIsEmpty = false,
-        [Description("Scope to current Tekla UI selection instead of the whole model. Default false.")] bool useSelection = false)
-        => model.CountObjects(BuildQuery(type, @class, profile, material, nameContains, udaName, udaEquals, attributeName, attributeEquals, attributeContains, useSelection: useSelection, udaIsEmpty: udaIsEmpty));
+        [Description("Scope to current Tekla UI selection instead of the whole model. Default false.")] bool useSelection = false,
+        [Description("Optional global bounding-box min 'x,y,z' (mm) for native GetObjectsByBoundingBox lookup.")] string? bboxMin = null,
+        [Description("Optional global bounding-box max 'x,y,z' (mm); pair with bboxMin.")] string? bboxMax = null,
+        [Description("Optional exact Tekla phase number.")] int? phase = null)
+        => model.CountObjects(BuildQuery(type, @class, profile, material, nameContains, udaName, udaEquals, attributeName, attributeEquals, attributeContains, useSelection: useSelection, udaIsEmpty: udaIsEmpty, bboxMin: bboxMin, bboxMax: bboxMax, phase: phase));
 
     [McpServerTool(Name = "tekla_sum_weight", ReadOnly = true, OpenWorld = false)]
     [Description("Sum weight (kg) for objects matching optional filters, streamed without materializing objects " +
@@ -194,8 +197,13 @@ public static class ModelWorkflowTools
         string? attributeContains = null,
         IReadOnlyList<string>? guidIn = null,
         bool useSelection = false,
-        bool udaIsEmpty = false) =>
-        new ObjectQuery
+        bool udaIsEmpty = false,
+        string? bboxMin = null,
+        string? bboxMax = null,
+        int? phase = null)
+    {
+        ToolHelpers.ParseBoundingBox(bboxMin, bboxMax, out var min, out var max);
+        return new ObjectQuery
         {
             Type = type,
             Class = @class,
@@ -210,7 +218,11 @@ public static class ModelWorkflowTools
             AttributeContains = attributeContains,
             GuidIn = guidIn is null ? new List<string>() : guidIn.ToList(),
             UseSelection = useSelection,
+            BboxMin = min,
+            BboxMax = max,
+            Phase = phase,
         };
+    }
 
     private static IReadOnlyList<string>? ParseList(string? raw)
     {

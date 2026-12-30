@@ -61,4 +61,19 @@ public sealed class ObjectQuery
     /// has been made.
     /// </summary>
     public bool UseSelection { get; set; }
+
+    /// <summary>
+    /// Optional global bounding-box minimum (mm) for native spatial lookup via
+    /// <c>GetObjectsByBoundingBox</c> (issue #60 A1). Must be paired with <see cref="BboxMax"/>.
+    /// </summary>
+    public Point3D? BboxMin { get; set; }
+
+    /// <summary>
+    /// Optional global bounding-box maximum (mm) for native spatial lookup via
+    /// <c>GetObjectsByBoundingBox</c> (issue #60 A1). Must be paired with <see cref="BboxMin"/>.
+    /// </summary>
+    public Point3D? BboxMax { get; set; }
+
+    /// <summary>Optional exact Tekla phase number filter (issue #60 A1).</summary>
+    public int? Phase { get; set; }
 }

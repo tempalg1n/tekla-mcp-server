@@ -68,6 +68,37 @@ public sealed partial class TeklaModelService
                     if (!created.AlreadyInserted && !created.Object.Insert())
                         throw new InvalidOperationException("Tekla rejected drawing object Insert().");
 
+                    if (created.Object is TSD.Text insertedText && !string.IsNullOrWhiteSpace(spec.Anchor) &&
+                        spec.Points != null && spec.Points.Count > 0)
+                    {
+                        var anchorKey = DrawingTextAnchor.Normalize(spec.Anchor);
+                        if (anchorKey != null)
+                        {
+                            var box = insertedText.GetAxisAlignedBoundingBox();
+                            if (box != null)
+                            {
+                                var targetPts = TransformPoints(target, new DrawingObjectSpec
+                                {
+                                    Points = new List<Point3D> { spec.Points[0] },
+                                    CoordinateSpace = spec.CoordinateSpace,
+                                });
+                                if (targetPts.Count > 0)
+                                {
+                                    var shift = DrawingTextAnchor.ComputeShift(
+                                        ToPoint3D(targetPts[0]),
+                                        ToPoint3D(box.MinPoint),
+                                        ToPoint3D(box.MaxPoint),
+                                        anchorKey);
+                                    if (Math.Abs(shift.X) > 1e-4 || Math.Abs(shift.Y) > 1e-4)
+                                    {
+                                        insertedText.MoveObjectRelative(new TSG.Vector(shift.X, shift.Y, 0));
+                                        insertedText.Modify();
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     StampDrawingOrigin(created.Object, "mcp:create_drawing_object");
                     if (created.Warning != null) result.Warnings.Add(created.Warning);
                     createdRecords.Add(new DrawingObjectRecord
@@ -111,13 +142,25 @@ public sealed partial class TeklaModelService
         modification = modification ?? new DrawingObjectModification();
         var result = NewDrawingWriteResult(
             modification.Delete ? "delete_drawing_objects" : "modify_drawing_objects", apply);
+        if (!DrawingSelectors.HasDrawingObjectScope(query))
+        {
+            result.Outcome = apply ? WriteOutcome.NotWritten : WriteOutcome.Planned;
+            result.Message = "Refusing an unscoped drawing-object mutation. Supply objectIds, types, or useSelection=true.";
+            return result;
+        }
         if (!modification.Delete &&
             modification.Text == null &&
             modification.MoveBy == null &&
             string.IsNullOrWhiteSpace(modification.Visibility) &&
             string.IsNullOrWhiteSpace(modification.AttributeFile) &&
             modification.InsertionPoint == null && modification.LeaderStart == null &&
-            modification.ContentText == null)
+            modification.ContentText == null &&
+            (modification.ContentElements == null || modification.ContentElements.Count == 0) &&
+            modification.MarkName == null &&
+            string.IsNullOrWhiteSpace(modification.FontName) &&
+            !modification.FontHeight.HasValue &&
+            !modification.FontBold.HasValue &&
+            !modification.FontItalic.HasValue)
         {
             result.Message = "No drawing-object changes were supplied.";
             return result;
@@ -232,6 +275,12 @@ public sealed partial class TeklaModelService
     {
         var op = (operation ?? "").Trim().ToLowerInvariant();
         var result = NewDrawingWriteResult(op + "_drawing_marks", apply);
+        if (!DrawingSelectors.HasDrawingObjectScope(query))
+        {
+            result.Outcome = apply ? WriteOutcome.NotWritten : WriteOutcome.Planned;
+            result.Message = "Refusing an unscoped drawing-mark operation. Supply objectIds or useSelection=true.";
+            return result;
+        }
         try
         {
             var handler = GetDrawingHandler();
@@ -396,12 +445,95 @@ public sealed partial class TeklaModelService
         }
     }
 
-    private static void SetMarkText(TSD.Mark mark, string text)
+    private static void SetMarkText(TSD.Mark mark, string text) =>
+        SetMarkContent(mark, DrawingMarkContent.Parse(text));
+
+    private static void SetMarkContent(TSD.Mark mark, IReadOnlyList<MarkContentElementSpec> elements)
     {
         var attributes = mark.Attributes;
+        var existingFont = FirstMarkFont(attributes.Content);
         attributes.Content.Clear();
-        attributes.Content.Add(new TSD.TextElement(text));
+        foreach (var item in elements ?? Array.Empty<MarkContentElementSpec>())
+        {
+            var kind = (item.Kind ?? "text").Trim().ToLowerInvariant();
+            var font = CloneFontWithOverride(existingFont, item.FontName, item.FontHeight, null, null);
+            switch (kind)
+            {
+                case "newline":
+                    attributes.Content.Add(new TSD.NewLineElement());
+                    break;
+                case "symbol":
+                    if (!string.IsNullOrWhiteSpace(item.SymbolFile))
+                        attributes.Content.Add(new TSD.SymbolElement(
+                            new TSD.SymbolInfo(item.SymbolFile!.Trim(), Math.Max(0, Math.Min(255, item.SymbolIndex ?? 0)))));
+                    break;
+                case "uda":
+                    if (!string.IsNullOrWhiteSpace(item.Name))
+                        attributes.Content.Add(font != null
+                            ? new TSD.UserDefinedElement(item.Name!.Trim(), font)
+                            : new TSD.UserDefinedElement(item.Name!.Trim()));
+                    break;
+                case "property":
+                    if (!string.IsNullOrWhiteSpace(item.Name))
+                    {
+                        var propEl = TryBuildPropertyElement(item.Name!.Trim(), font);
+                        attributes.Content.Add(propEl);
+                    }
+                    break;
+                default:
+                    var literal = item.Text ?? "";
+                    if (literal.Length > 0)
+                        attributes.Content.Add(font != null
+                            ? new TSD.TextElement(literal, font)
+                            : new TSD.TextElement(literal));
+                    break;
+            }
+        }
         mark.Attributes = attributes;
+    }
+
+    private static TSD.FontAttributes? FirstMarkFont(TSD.ContainerElement? content)
+    {
+        if (content == null) return null;
+        foreach (var element in content)
+        {
+            if (element is TSD.TextElement te && te.Font != null) return te.Font;
+            if (element is TSD.PropertyElement pe && pe.Font != null) return pe.Font;
+            if (element is TSD.UserDefinedElement ue && ue.Font != null) return ue.Font;
+        }
+        return null;
+    }
+
+    private static TSD.FontAttributes? CloneFontWithOverride(
+        TSD.FontAttributes? basis,
+        string? name,
+        double? height,
+        bool? bold,
+        bool? italic)
+    {
+        if (basis == null && string.IsNullOrWhiteSpace(name) && !height.HasValue && !bold.HasValue && !italic.HasValue)
+            return null;
+        var font = basis != null ? (TSD.FontAttributes)basis.Clone() : new TSD.FontAttributes();
+        if (!string.IsNullOrWhiteSpace(name)) font.Name = name!.Trim();
+        if (height.HasValue && height.Value > 0) font.Height = height.Value;
+        if (bold.HasValue) font.Bold = bold.Value;
+        if (italic.HasValue) font.Italic = italic.Value;
+        return font;
+    }
+
+    private static TSD.ElementBase TryBuildPropertyElement(string name, TSD.FontAttributes? font)
+    {
+        var method = typeof(TSD.PropertyElement.PropertyElementType.PartMarkPropertyElementTypes)
+            .GetMethod(name, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static, null, Type.EmptyTypes, null)
+            ?? typeof(TSD.PropertyElement.PropertyElementType.BoltMarkPropertyElementTypes)
+                .GetMethod(name, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static, null, Type.EmptyTypes, null);
+        if (method != null && method.Invoke(null, null) is TSD.PropertyElement.PropertyElementType propType)
+        {
+            var el = new TSD.PropertyElement(propType);
+            if (font != null) el.Font = font;
+            return el;
+        }
+        return font != null ? new TSD.UserDefinedElement(name, font) : new TSD.UserDefinedElement(name);
     }
 
     private static CreatedDrawingObject CreateOneDrawingObject(
@@ -414,12 +546,27 @@ public sealed partial class TeklaModelService
         switch (kind)
         {
             case "text":
+            {
                 RequirePoints(points, 1, kind);
-                return New(new TSD.Text(
-                    target, points[0], spec.Text ?? "",
-                    string.IsNullOrWhiteSpace(spec.AttributeFile)
-                        ? new TSD.Text.TextAttributes()
-                        : new TSD.Text.TextAttributes(spec.AttributeFile)));
+                var textAttrs = string.IsNullOrWhiteSpace(spec.AttributeFile)
+                    ? new TSD.Text.TextAttributes()
+                    : new TSD.Text.TextAttributes(spec.AttributeFile);
+                var textPlacing = (spec.Placing ?? "").Trim().ToLowerInvariant();
+                if (textPlacing == "fixed")
+                    textAttrs.PlacingAttributes.IsFixed = true;
+                else if (textPlacing == "free")
+                    textAttrs.PlacingAttributes.IsFixed = false;
+                switch ((spec.Alignment ?? "").Trim().ToLowerInvariant())
+                {
+                    case "left": textAttrs.Alignment = TSD.TextAlignment.Left; break;
+                    case "center": textAttrs.Alignment = TSD.TextAlignment.Center; break;
+                    case "right": textAttrs.Alignment = TSD.TextAlignment.Right; break;
+                }
+                var fontOverride = CloneFontWithOverride(
+                    textAttrs.Font, spec.FontName, spec.FontHeight, spec.FontBold, spec.FontItalic);
+                if (fontOverride != null) textAttrs.Font = fontOverride;
+                return New(new TSD.Text(target, points[0], spec.Text ?? "", textAttrs));
+            }
             case "line":
                 RequirePoints(points, 2, kind);
                 var line = new TSD.Line(
@@ -613,7 +760,10 @@ public sealed partial class TeklaModelService
                     markAttributes.Content = copiedContent;
                     mark.Attributes = markAttributes;
                 }
-                if (!string.IsNullOrWhiteSpace(spec.ContentText)) SetMarkText(mark, spec.ContentText!);
+                if (spec.ContentElements != null && spec.ContentElements.Count > 0)
+                    SetMarkContent(mark, spec.ContentElements);
+                else if (!string.IsNullOrWhiteSpace(spec.ContentText))
+                    SetMarkText(mark, spec.ContentText!);
                 return New(mark);
             case "detail_mark":
             {
@@ -860,25 +1010,176 @@ public sealed partial class TeklaModelService
             }
         }
 
+        if (modification.MarkName != null)
+        {
+            if (obj is TSD.SectionMarkBase sectionMark)
+            {
+                var attrs = sectionMark.Attributes;
+                attrs.MarkName = modification.MarkName;
+                sectionMark.Attributes = attrs;
+            }
+            else if (obj is TSD.DetailMark detailMark)
+            {
+                var attrs = detailMark.Attributes;
+                attrs.MarkName = modification.MarkName;
+                detailMark.Attributes = attrs;
+            }
+            else
+            {
+                throw new InvalidOperationException("markName can only be changed on SectionMark or DetailMark objects.");
+            }
+        }
+
         if (modification.InsertionPoint != null || modification.LeaderStart != null ||
-            modification.ContentText != null)
+            modification.ContentText != null ||
+            (modification.ContentElements != null && modification.ContentElements.Count > 0))
         {
             if (!(obj is TSD.Mark mark))
                 throw new InvalidOperationException(
-                    "insertionPoint, leaderStart and contentText can only be changed on Mark objects.");
+                    "insertionPoint, leaderStart, contentText and contentElements can only be changed on Mark objects.");
             if (modification.LeaderStart != null)
                 mark.Placing = new TSD.LeaderLinePlacing(ToDrawingPoint(modification.LeaderStart));
             if (modification.InsertionPoint != null) mark.InsertionPoint = ToDrawingPoint(modification.InsertionPoint);
-            if (modification.ContentText != null) SetMarkText(mark, modification.ContentText);
+            if (modification.ContentElements != null && modification.ContentElements.Count > 0)
+                SetMarkContent(mark, modification.ContentElements);
+            else if (modification.ContentText != null)
+                SetMarkText(mark, modification.ContentText);
         }
 
         if (!string.IsNullOrWhiteSpace(modification.AttributeFile))
         {
-            var attributes = obj.Attributes;
-            if (!attributes.LoadAttributes(modification.AttributeFile))
+            var file = modification.AttributeFile!;
+            if (obj is TSD.Mark markToLoad)
+            {
+                var loaded = false;
+                try
+                {
+                    var markAttrs = markToLoad.Attributes;
+                    loaded = markAttrs.LoadAttributes(file);
+                    if (loaded) markToLoad.Attributes = markAttrs;
+                }
+                catch
+                {
+                    loaded = false;
+                }
+                if (!loaded)
+                {
+                    // Issue #60 A4: GA drawing marks often require MarkAttributes(relatedModelObject, file).
+                    TSD.ModelObject? related = null;
+                    try
+                    {
+                        var relEn = markToLoad.GetRelatedObjects(new[] { typeof(TSD.ModelObject) });
+                        if (SafeMoveNext(relEn)) related = relEn.Current as TSD.ModelObject;
+                    }
+                    catch { }
+                    if (related == null)
+                        throw new InvalidOperationException("Could not load attributes file '" + file + "'.");
+                    var rebuilt = new TSD.Mark.MarkAttributes(related, file);
+                    if (rebuilt.Content == null || rebuilt.Content.Count == 0)
+                        throw new InvalidOperationException(
+                            "Could not load attributes file '" + file + "' (MarkAttributes returned empty content; refusing to wipe the mark).");
+                    markToLoad.Attributes = rebuilt;
+                }
+            }
+            else
+            {
+                var attributes = obj.Attributes;
+                if (!attributes.LoadAttributes(file))
+                    throw new InvalidOperationException(
+                        "Could not load attributes file '" + file + "'.");
+                obj.Attributes = attributes;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(modification.FontName) ||
+            modification.FontHeight.HasValue ||
+            modification.FontBold.HasValue ||
+            modification.FontItalic.HasValue)
+        {
+            ApplyFontOverride(obj, modification);
+        }
+    }
+
+    private static void ApplyFontOverride(TSD.DrawingObject obj, DrawingObjectModification mod)
+    {
+        switch (obj)
+        {
+            case TSD.Text text:
+            {
+                var attrs = text.Attributes;
+                attrs.Font = CloneFontWithOverride(attrs.Font, mod.FontName, mod.FontHeight, mod.FontBold, mod.FontItalic)!;
+                text.Attributes = attrs;
+                break;
+            }
+            case TSD.LevelMark level:
+            {
+                var attrs = level.Attributes;
+                attrs.Font = CloneFontWithOverride(attrs.Font, mod.FontName, mod.FontHeight, mod.FontBold, mod.FontItalic)!;
+                level.Attributes = attrs;
+                break;
+            }
+            case TSD.DimensionSetBase dim:
+            {
+                var attrs = dim.Attributes;
+                attrs.Text.Font = CloneFontWithOverride(attrs.Text.Font, mod.FontName, mod.FontHeight, mod.FontBold, mod.FontItalic)!;
+                dim.Attributes = attrs;
+                break;
+            }
+            case TSD.Grid grid:
+            {
+                var attrs = grid.Attributes;
+                attrs.Font = CloneFontWithOverride(attrs.Font, mod.FontName, mod.FontHeight, mod.FontBold, mod.FontItalic)!;
+                grid.Attributes = attrs;
+                break;
+            }
+            case TSD.Mark mark:
+            {
+                var attrs = mark.Attributes;
+                ApplyFontToContainer(attrs.Content, mod);
+                mark.Attributes = attrs;
+                break;
+            }
+            case TSD.SectionMarkBase section:
+            {
+                var attrs = section.Attributes;
+                var tags = attrs.TagsAttributes;
+                ApplyFontToContainer(tags?.TagA1?.TagContent, mod);
+                ApplyFontToContainer(tags?.TagA2?.TagContent, mod);
+                ApplyFontToContainer(tags?.TagA3?.TagContent, mod);
+                ApplyFontToContainer(tags?.TagA4?.TagContent, mod);
+                ApplyFontToContainer(tags?.TagA5?.TagContent, mod);
+                section.Attributes = attrs;
+                break;
+            }
+            case TSD.DetailMark detail:
+            {
+                var attrs = detail.Attributes;
+                var tags = attrs.TagsAttributes;
+                ApplyFontToContainer(tags?.TagA1?.TagContent, mod);
+                ApplyFontToContainer(tags?.TagA2?.TagContent, mod);
+                ApplyFontToContainer(tags?.TagA3?.TagContent, mod);
+                ApplyFontToContainer(tags?.TagA4?.TagContent, mod);
+                ApplyFontToContainer(tags?.TagA5?.TagContent, mod);
+                detail.Attributes = attrs;
+                break;
+            }
+            default:
                 throw new InvalidOperationException(
-                    "Could not load attributes file '" + modification.AttributeFile + "'.");
-            obj.Attributes = attributes;
+                    "Font override is not supported on " + obj.GetType().Name + ".");
+        }
+    }
+
+    private static void ApplyFontToContainer(TSD.ContainerElement? content, DrawingObjectModification mod)
+    {
+        if (content == null) return;
+        foreach (var element in content)
+        {
+            if (element is TSD.TextElement te)
+                te.Font = CloneFontWithOverride(te.Font, mod.FontName, mod.FontHeight, mod.FontBold, mod.FontItalic)!;
+            else if (element is TSD.PropertyElement pe)
+                pe.Font = CloneFontWithOverride(pe.Font, mod.FontName, mod.FontHeight, mod.FontBold, mod.FontItalic)!;
+            else if (element is TSD.UserDefinedElement ue)
+                ue.Font = CloneFontWithOverride(ue.Font, mod.FontName, mod.FontHeight, mod.FontBold, mod.FontItalic)!;
         }
     }
 }

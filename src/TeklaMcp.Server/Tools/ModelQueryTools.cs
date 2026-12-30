@@ -42,8 +42,13 @@ public static class ModelQueryTools
         [Description("Exact value for generic attribute match (case-insensitive).")] string? attributeEquals = null,
         [Description("Substring value for generic attribute match (case-insensitive).")] string? attributeContains = null,
         [Description("Scope to current Tekla UI selection instead of the whole model. Default false.")] bool useSelection = false,
+        [Description("Optional global bounding-box min 'x,y,z' (mm) for native GetObjectsByBoundingBox lookup.")] string? bboxMin = null,
+        [Description("Optional global bounding-box max 'x,y,z' (mm); pair with bboxMin.")] string? bboxMax = null,
+        [Description("Optional exact Tekla phase number.")] int? phase = null,
         [Description("Maximum number of objects to return. Default 100.")] int limit = 100)
-        => model.FindObjects(
+    {
+        ToolHelpers.ParseBoundingBox(bboxMin, bboxMax, out var min, out var max);
+        return model.FindObjects(
             new ObjectQuery
             {
                 Type = type,
@@ -58,8 +63,12 @@ public static class ModelQueryTools
                 AttributeEquals = attributeEquals,
                 AttributeContains = attributeContains,
                 UseSelection = useSelection,
+                BboxMin = min,
+                BboxMax = max,
+                Phase = phase,
             },
             limit);
+    }
 
     [McpServerTool(Name = "tekla_get_object_by_guid", ReadOnly = true, OpenWorld = false)]
     [Description("Look up a single object by its Tekla GUID. Returns the object if found, or " +
@@ -117,4 +126,19 @@ public static class ModelQueryTools
         => model.FindObjects(
             new ObjectQuery { Type = "ControlLine", UseSelection = useSelection },
             limit);
+
+    [McpServerTool(Name = "tekla_resolve_ids", ReadOnly = true, OpenWorld = false)]
+    [Description("Resolve up to 200 numeric Tekla Identifier IDs to GUID, API type, and name (issue #25 §3).")]
+    public static IdResolutionResult ResolveIds(
+        ITeklaModelService model,
+        [Description("Comma/semicolon/newline separated integer IDs.")] string ids)
+    {
+        var parsed = ToolHelpers.ParseList(ids)
+            .Select(s => int.TryParse(s, out var id) ? (int?)id : null)
+            .Where(x => x.HasValue)
+            .Select(x => x!.Value)
+            .Distinct()
+            .ToList();
+        return model.ResolveIds(parsed);
+    }
 }

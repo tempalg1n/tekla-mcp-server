@@ -37,7 +37,8 @@ public sealed partial class TeklaModelService
         {
             var model = GetConnectedModel();
             // Freshly created input parts must be selectable (same race as CreateConnections).
-            if (apply) model.CommitChanges();
+            if (apply && !model.CommitChanges())
+                throw new InvalidOperationException("Tekla returned false from Model.CommitChanges() before inserting components.");
 
             var created = new List<TSM.BaseComponent>();
             InGlobalWorkPlane(model, () =>
@@ -147,19 +148,18 @@ public sealed partial class TeklaModelService
                     }
                 }
                 return true;
-            });
+            }, onRestoreFailed: msg => result.Message = AppendMessage(result.Message, msg));
 
             if (apply)
             {
-                model.CommitChanges();
-                progress.Complete();
+                ModelWriteGuard.CommitChecked(() => model.CommitChanges(), progress, result.Operation);
                 ReadBackComponents(created, result);
             }
         }
         catch (Exception ex)
         {
             progress.Fail(ex);
-            result.Message = ErrorText.Flatten(ex);
+            result.Message = AppendMessage(result.Message, ErrorText.Flatten(ex));
         }
         return Stamp(result, progress);
     }
@@ -236,6 +236,19 @@ public sealed partial class TeklaModelService
                     if (mo is null) throw new InvalidOperationException($"inputs[{i}]: object not found: {item.Guid}");
                     added = input.AddInputObject(mo);
                     objectGuids.Add(ModelGuid(mo));
+                    break;
+                case "object_group":
+                    var group = new ArrayList();
+                    foreach (var g in item.Guids ?? new List<string>())
+                    {
+                        if (string.IsNullOrWhiteSpace(g)) continue;
+                        var member = TrySelectObjectByGuid(model, g);
+                        if (member is null) throw new InvalidOperationException($"inputs[{i}]: object_group member not found: {g}");
+                        group.Add(member);
+                        objectGuids.Add(ModelGuid(member));
+                    }
+                    if (group.Count == 0) throw new InvalidOperationException($"inputs[{i}]: object_group resolved no objects.");
+                    added = input.AddInputObjects(group);
                     break;
                 case "point":
                     added = input.AddOneInputPosition(ToPoint(item.Points[0]));

@@ -52,4 +52,39 @@ public sealed class PartSpec
     /// </summary>
     [Description("Optional source part GUID whose Position is copied first.")]
     public string? MatchPositionGuid { get; set; }
+
+    /// <summary>Optional Tekla phase number applied after insert (issue #60 A6).</summary>
+    [Description("Optional Tekla phase number.")]
+    public int? Phase { get; set; }
+
+    /// <summary>Optional part numbering prefix (issue #60 A6).</summary>
+    [Description("Optional part numbering prefix.")]
+    public string? PartPrefix { get; set; }
+
+    /// <summary>Optional part numbering start number (issue #60 A6).</summary>
+    [Description("Optional part numbering start number.")]
+    public int? PartStartNumber { get; set; }
+
+    /// <summary>Optional assembly numbering prefix (issue #60 A6).</summary>
+    [Description("Optional assembly numbering prefix.")]
+    public string? AssemblyPrefix { get; set; }
+
+    /// <summary>Optional assembly numbering start number (issue #60 A6).</summary>
+    [Description("Optional assembly numbering start number.")]
+    public int? AssemblyStartNumber { get; set; }
+
+    /// <summary>Optional corner chamfers for contour plates (issue #60 B1).</summary>
+    [Description("Optional corner chamfers for contour plates.")]
+    public List<ContourChamferSpec> Chamfers { get; set; } = new List<ContourChamferSpec>();
+}
+
+/// <summary>Chamfer definition for one vertex of a contour plate.</summary>
+public sealed class ContourChamferSpec
+{
+    public int Index { get; set; }
+    public string Type { get; set; } = "line";
+    public double X { get; set; }
+    public double Y { get; set; }
+    public double DZ1 { get; set; }
+    public double DZ2 { get; set; }
 }

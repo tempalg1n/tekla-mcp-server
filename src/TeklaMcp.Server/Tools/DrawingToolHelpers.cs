@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
-using System.Linq;
+using ModelContextProtocol;
+using TeklaMcp.Core;
 using TeklaMcp.Core.Models;
 
 namespace TeklaMcp.Server.Tools;
@@ -19,10 +19,17 @@ internal static class DrawingToolHelpers
         bool? isIssued = null,
         bool? isLocked = null,
         bool? isReadyForIssue = null,
-        bool selectedOnly = false) =>
-        new DrawingQuery
+        bool selectedOnly = false,
+        bool activeOnly = false,
+        string? udaNames = null)
+    {
+        if (!DrawingSelectors.TryParseTokenList(keyIn, "keyIn", out var keys, out var keyError))
+            throw new McpException(keyError!);
+        if (!DrawingSelectors.TryParseTokenList(udaNames, "udaNames", out var parsedUdas, out var udaError))
+            throw new McpException(udaError!);
+        return new DrawingQuery
         {
-            KeyIn = ToolHelpers.ParseList(keyIn),
+            KeyIn = keys,
             Type = EmptyToNull(type),
             MarkContains = EmptyToNull(markContains),
             NameContains = EmptyToNull(nameContains),
@@ -33,7 +40,10 @@ internal static class DrawingToolHelpers
             IsLocked = isLocked,
             IsReadyForIssue = isReadyForIssue,
             SelectedOnly = selectedOnly,
+            ActiveOnly = activeOnly,
+            UdaNames = parsedUdas,
         };
+    }
 
     public static DrawingObjectQuery BuildObjectQuery(
         string? objectIds = null,
@@ -48,14 +58,21 @@ internal static class DrawingToolHelpers
         bool recursive = true,
         bool includeGeometry = true,
         bool includeUdas = false,
-        bool emptyMarksOnly = false) =>
-        new DrawingObjectQuery
+        bool emptyMarksOnly = false)
+    {
+        if (!DrawingSelectors.TryParseIdentifiers(objectIds, out var parsedIds, out var idError))
+            throw new McpException(idError!);
+        if (!DrawingSelectors.TryParseInts(indices, "indices", out var parsedIndices, out var indexError))
+            throw new McpException(indexError!);
+        if (!DrawingSelectors.TryParseTokenList(types, "types", out var parsedTypes, out var typeError))
+            throw new McpException(typeError!);
+        return new DrawingObjectQuery
         {
             EmptyMarksOnly = emptyMarksOnly,
             // Model geometry and its filters are set by tekla_list_drawing_objects itself.
-            ObjectIds = ParseIdentifiers(objectIds),
-            IndexIn = ParseInts(indices),
-            TypeIn = ToolHelpers.ParseList(types),
+            ObjectIds = parsedIds,
+            IndexIn = parsedIndices,
+            TypeIn = parsedTypes,
             ViewIndex = viewIndex,
             ViewId = viewId,
             ViewId2 = viewId2,
@@ -66,38 +83,21 @@ internal static class DrawingToolHelpers
             IncludeGeometry = includeGeometry,
             IncludeUdas = includeUdas,
         };
+    }
 
     public static List<TeklaIdentifierInfo> ParseIdentifiers(string? raw)
     {
-        var result = new List<TeklaIdentifierInfo>();
-        // net48's string.IsNullOrWhiteSpace carries no [NotNullWhen] annotation.
-        if (raw is null || string.IsNullOrWhiteSpace(raw)) return result;
-        foreach (var token in raw.Split(
-                     new[] { ',', ';', '\r', '\n' },
-                     StringSplitOptions.RemoveEmptyEntries))
-        {
-            var parts = token.Trim().Split(':');
-            if (!int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var id))
-                continue;
-            var id2 = 0;
-            if (parts.Length > 1)
-                int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out id2);
-            result.Add(new TeklaIdentifierInfo { Id = id, Id2 = id2, Key = id + ":" + id2 });
-        }
-        // Preserve a non-empty but invalid selector as an impossible identifier. Returning
-        // an empty list here would mean "no filter" and could widen a write to 200 objects.
-        if (result.Count == 0)
-            result.Add(new TeklaIdentifierInfo { Id = 0, Id2 = 0, Key = "invalid" });
+        if (!DrawingSelectors.TryParseIdentifiers(raw, out var result, out var error))
+            throw new McpException(error!);
         return result;
     }
 
-    public static List<int> ParseInts(string? raw) =>
-        ToolHelpers.ParseList(raw)
-            .Select(s => int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n)
-                ? (int?)n : null)
-            .Where(n => n.HasValue)
-            .Select(n => n!.Value)
-            .ToList();
+    public static List<int> ParseInts(string? raw)
+    {
+        if (!DrawingSelectors.TryParseInts(raw, "indices", out var result, out var error))
+            throw new McpException(error!);
+        return result;
+    }
 
     private static string? EmptyToNull(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value;

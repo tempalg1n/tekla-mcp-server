@@ -33,6 +33,12 @@ public sealed class FilePathPolicy
     /// <summary>Data-file extensions the exchange tools may read or write.</summary>
     private static readonly string[] AllowedExtensions = { ".jsonl", ".csv", ".json", ".txt" };
 
+    /// <summary>IFC export extensions allowed by <c>tekla_export_ifc</c> (issue #48 §3).</summary>
+    public static readonly IReadOnlyList<string> IfcExtensions = new[] { ".ifc", ".ifczip" };
+
+    /// <summary>Organizer XML extensions allowed by <c>tekla_read_organizer_*</c> (issue #24).</summary>
+    public static readonly IReadOnlyList<string> OrganizerReadExtensions = new[] { ".propertytemplate", ".category", ".xml" };
+
     /// <summary>
     /// Windows reserved device names. "CON.csv" opens the console, not a file, so the stem is
     /// checked as well as the whole name.
@@ -113,9 +119,19 @@ public sealed class FilePathPolicy
     /// caller-facing <paramref name="error"/> — the exchange tools report it in their result DTO
     /// instead of throwing.
     /// </summary>
-    public bool TryResolveForWrite(string? path, out string fullPath, out string error)
+    public bool TryResolveForWrite(string? path, out string fullPath, out string error) =>
+        TryResolveForWrite(path, AllowedExtensions, out fullPath, out error);
+
+    /// <summary>
+    /// Validate a path for writing with an explicit extension allow-list (e.g. <see cref="IfcExtensions"/>).
+    /// </summary>
+    public bool TryResolveForWrite(
+        string? path,
+        IReadOnlyCollection<string> allowedExtensions,
+        out string fullPath,
+        out string error)
     {
-        if (!TryResolve(path, out fullPath, out error)) return false;
+        if (!TryResolve(path, allowedExtensions, out fullPath, out error)) return false;
 
         try
         {
@@ -136,9 +152,17 @@ public sealed class FilePathPolicy
     /// Validate a path the caller wants to READ. Adds an existence check on top of
     /// <see cref="TryResolveForWrite"/>'s rules.
     /// </summary>
-    public bool TryResolveForRead(string? path, out string fullPath, out string error)
+    public bool TryResolveForRead(string? path, out string fullPath, out string error) =>
+        TryResolveForRead(path, AllowedExtensions, out fullPath, out error);
+
+    /// <summary>Validate a read path against an explicit extension allow-list.</summary>
+    public bool TryResolveForRead(
+        string? path,
+        IReadOnlyCollection<string> allowedExtensions,
+        out string fullPath,
+        out string error)
     {
-        if (!TryResolve(path, out fullPath, out error)) return false;
+        if (!TryResolve(path, allowedExtensions, out fullPath, out error)) return false;
 
         if (!File.Exists(fullPath))
         {
@@ -157,7 +181,11 @@ public sealed class FilePathPolicy
     /// </summary>
     public static string StatusSidecarPath(string exportPath) => exportPath + ".status.json";
 
-    private bool TryResolve(string? path, out string fullPath, out string error)
+    private bool TryResolve(
+        string? path,
+        IReadOnlyCollection<string> allowedExtensions,
+        out string fullPath,
+        out string error)
     {
         fullPath = "";
         error = "";
@@ -224,11 +252,12 @@ public sealed class FilePathPolicy
         }
 
         var extension = Path.GetExtension(canonical);
+        var extensions = allowedExtensions ?? AllowedExtensions;
         if (string.IsNullOrEmpty(extension) ||
-            !AllowedExtensions.Contains(extension, StringComparer.OrdinalIgnoreCase))
+            !extensions.Contains(extension, StringComparer.OrdinalIgnoreCase))
         {
             error = $"Extension '{extension}' is not allowed. Use one of: " +
-                    string.Join(", ", AllowedExtensions) + ".";
+                    string.Join(", ", extensions) + ".";
             return false;
         }
 

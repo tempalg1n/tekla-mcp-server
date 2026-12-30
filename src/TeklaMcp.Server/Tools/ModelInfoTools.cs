@@ -54,8 +54,15 @@ public static class ModelInfoTools
     private static void AddServerIdentity(ConnectionInfo info)
     {
         // The operator's switches explain a missing tool or a refused write: not garnish, set first.
+        info.ApiConnected = info.Connected;
+        info.ModelReady = info.Connected && info.ModelOpen;
+        info.SessionLabel = OperationTracker.SessionLabel;
+        info.ActiveOperations = OperationTracker.Snapshot()
+            .Where(o => !string.Equals(o.ToolName, "tekla_get_connection_info", StringComparison.OrdinalIgnoreCase))
+            .ToList();
         info.ServerReadOnly = ServerMode.ReadOnly;
         info.ServerToolsets = (ServerMode.Toolsets ?? ToolExposure.AllToolsets).ToList();
+        info.ServerCompact = ServerMode.Compact;
         try
         {
             var asm = typeof(ModelInfoTools).Assembly;
@@ -99,4 +106,47 @@ public static class ModelInfoTools
         [Description("Optional part/assembly GUIDs to check individually (separated by ',', ';' or new lines; max 200).")]
         string? guids = null)
         => model.GetNumberingStatus(ToolHelpers.ParseList(guids));
+
+    [McpServerTool(Name = "tekla_get_project_info", ReadOnly = true, OpenWorld = false)]
+    [Description("Read Tekla model project properties (Model.GetProjectInfo(): project number, name, " +
+                 "builder, designer, description, location, dates, info1/info2, GUID) plus optional " +
+                 "project UDAs. Handy for populating drawing title blocks without scripting.")]
+    public static ProjectInfoDto GetProjectInfo(
+        ITeklaModelService model,
+        [Description("Optional project UDA names (comma/semicolon separated).")] string? udaNames = null)
+        => model.GetProjectInfo(ToolHelpers.ParseList(udaNames));
+
+    [McpServerTool(Name = "tekla_describe_tool", ReadOnly = true, OpenWorld = false)]
+    [Description("Return full documentation, annotations, toolset, and parameter descriptions for one " +
+                 "served tool. Useful when the server runs in compact mode (TEKLA_MCP_COMPACT=1).")]
+    public static object DescribeTool(
+        [Description("Exact tool name, e.g. 'tekla_create_beam'.")] string name)
+        => ToolRegistration.Describe(name);
+
+    [McpServerTool(Name = "tekla_list_instances", ReadOnly = true, OpenWorld = false)]
+    [Description("List running Tekla Structures OS processes with PID, version, window title, " +
+                 "published IPC channels (2021–2023), current target flag, and whether in-process " +
+                 "switching is supported (issue #53).")]
+    public static TeklaInstanceListResult ListInstances(ITeklaModelService model)
+        => model.ListInstances();
+
+    [McpServerTool(Name = "tekla_select_instance", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("Switch this server's bound Tekla instance by PID or Model channel name (Tekla " +
+                 "2021–2023 named-pipe builds; returns an honest refusal on Tekla 2024+ Trimble.Remoting). " +
+                 "Optionally validates expectedModelPath after switching (issues #53, #20).")]
+    public static SelectInstanceResult SelectInstance(
+        ITeklaModelService model,
+        [Description("Target Tekla process ID from tekla_list_instances.")] int? pid = null,
+        [Description("Exact published Model channel name (optional alternative to pid).")] string? channel = null,
+        [Description("Optional expected open model path to verify after switching.")] string? expectedModelPath = null)
+    {
+        ServerMode.ThrowIfReadOnly("tekla_select_instance");
+        return model.SelectInstance(pid, channel, expectedModelPath);
+    }
+
+    [McpServerTool(Name = "tekla_list_base_points", ReadOnly = true, OpenWorld = false)]
+    [Description("List all Tekla project base points (ProjectInfo.GetBasePoints()) with global/local " +
+                 "coordinates, elevation, angle to north, and project/current flags (issue #25 §4).")]
+    public static BasePointListResult ListBasePoints(ITeklaModelService model)
+        => model.ListBasePoints();
 }

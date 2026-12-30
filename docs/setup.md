@@ -142,11 +142,13 @@ environment.
 | `TEKLA_MCP_ISSUES_URL` | this repository's new-issue page | Where `tekla_report_gap` drafts point, e.g. an internal tracker. |
 | `TEKLA_MCP_READ_ONLY` | off | `1` (or `true`/`yes`/`on`) serves only read tools and makes every write path refuse — see below. Any value other than `0`/`false`/`no`/`off` also turns it on. |
 | `TEKLA_MCP_TOOLSETS` | all | Comma-separated toolsets to serve, e.g. `model,analytics` — see below. An unknown name stops the server. |
+| `TEKLA_MCP_COMPACT` | off | `1` (or `true`/`yes`/`on`) shortens tool descriptions to one line and strips parameter descriptions from schemas to save context; full docs stay available via `tekla_describe_tool(name)`. |
+| `TEKLA_MCP_SESSION_LABEL` | unset | Optional operator label reported in `tekla_get_connection_info` (`sessionLabel`), `activeOperations`, busy rejections, and `MCP_ORIGIN` stamps to distinguish concurrent sessions. |
 
-### Read-only mode and toolsets
+### Read-only mode, toolsets and compact mode
 
 **`TEKLA_MCP_READ_ONLY=1`** is for an agent that may look but not touch. The server then lists
-only the 50 tools annotated `readOnlyHint=true` — no model or drawing writes, no
+only the 66 tools annotated `readOnlyHint=true` — no model or drawing writes, no
 `tekla_run_csharp` (whether a script mutates is decided by a syntax check, which read-only mode
 does not rely on), no selection or model-view capture, no file exports, no `tekla_report_gap`. It is
 also enforced at runtime, not only by hiding tools: every write wrapper, the script tool and the
@@ -155,21 +157,31 @@ read-only by mistake still cannot write. The server instructions tell the agent 
 read-only, and `tekla_get_connection_info` reports `serverReadOnly`.
 
 **`TEKLA_MCP_TOOLSETS`** trims `tools/list` for clients that load every tool description into the
-context (the full list is about 195k characters; read-only mode alone cuts it to about 61k).
-`core` is always served. It hides tools; it is not a safety feature — combine it with read-only
-mode for that.
+context. `core` is always served. It hides tools; it is not a safety feature — combine it with
+read-only mode for that.
 
 | Toolset | Tools | What |
 |---|---|---|
-| `core` | 4 | `tekla_get_connection_info`, `tekla_get_model_summary`, `tekla_get_numbering_status`, `tekla_report_gap` — always on |
-| `model` | 42 | queries, properties, geometry, grids, reference models, assemblies, environment, UDAs, part/connection/component writes, generators, model save/open |
-| `analytics` | 10 | count / sum / group / distinct values, material breakdown, attribute search and UDA discovery, QA checks, selection, table export |
-| `files` | 3 | `tekla_export_parts_file`, `tekla_set_udas_from_file`, `tekla_export_reference_objects_file` |
-| `drawings` | 54 | every drawing tool, `tekla_capture_drawing` included (about 82k characters on its own) |
+| `core` | 9 | `tekla_get_connection_info`, `tekla_get_model_summary`, `tekla_get_numbering_status`, `tekla_get_project_info`, `tekla_list_base_points`, `tekla_list_instances`, `tekla_select_instance`, `tekla_describe_tool`, `tekla_report_gap` — always on |
+| `model` | 56 | queries (incl. `tekla_resolve_ids`), properties, geometry, grids, reference models & IFC conversion, assemblies, environment, UDAs, part/rebar/connection/component/fastener writes, generators, model save/open |
+| `analytics` | 14 | count / sum / group / distinct values, material breakdown, rebar schedule, Organizer XML interop, attribute search and UDA discovery, QA checks, selection, table export |
+| `files` | 5 | `tekla_export_parts_file`, `tekla_set_udas_from_file`, `tekla_export_reference_objects_file`, `tekla_export_ifc`, `tekla_export_wireframe` |
+| `drawings` | 59 | every drawing tool, including `tekla_capture_drawing`, `tekla_transform_drawing_points`, `tekla_create_drawing_table`, `tekla_get_drawing_view_bom`, `tekla_get_view_attributes`, `tekla_save_view_attributes` |
 | `scripting` | 5 | `tekla_run_csharp`, `tekla_check_csharp`, API reference search and docs |
 | `visual` | 2 | `tekla_capture_view`, `tekla_render_schematic` |
 
-Both switches are read once at startup; restart the server (the MCP client) after changing them.
+**`TEKLA_MCP_COMPACT=1`** trims every tool description to its first sentence and removes parameter
+descriptions from JSON schemas while keeping types, defaults and required flags intact. Call
+`tekla_describe_tool(name)` whenever you need a tool's full documentation and parameter list.
+`tekla_get_connection_info` reports `serverCompact`.
+
+All three switches are read once at startup; restart the server (the MCP client) after changing them.
+
+### Agent Skills
+
+Windows release zips bundle field-proven [`agentskills.io`](https://agentskills.io/) playbooks under
+`skills\` (currently [`tekla-large-models`](../skills/tekla-large-models/SKILL.md)). Copy the skill
+folder you want into your client's skills directory — see [skills/README.md](../skills/README.md).
 
 ## Build from source
 

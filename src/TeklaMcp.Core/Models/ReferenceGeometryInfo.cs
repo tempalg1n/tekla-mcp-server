@@ -34,6 +34,9 @@ public sealed class ReferenceGeometryInfo
     /// </summary>
     public string AabbSource { get; set; } = "";
 
+    /// <summary>Explicit diagnostic status: faces | report-bbox-only | ifc-placement-estimate | empty (issue #54).</summary>
+    public string GeometryStatus { get; set; } = "";
+
     /// <summary>World placement origin (GLOBAL model mm), when resolvable.</summary>
     public Point3D? PlacementOrigin { get; set; }
     /// <summary>World placement axes (unit vectors in GLOBAL model coordinates).</summary>

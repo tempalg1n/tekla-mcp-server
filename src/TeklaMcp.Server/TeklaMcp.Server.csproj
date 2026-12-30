@@ -51,10 +51,11 @@
     <ProjectReference Include="..\TeklaMcp.Tekla\TeklaMcp.Tekla.csproj" />
   </ItemGroup>
 
-  <!-- The Codex plugin card installer (issue #18) travels with every Windows build, so each release
-       zip has it under codex\: it finds the server builds next to the folder it runs from. -->
+  <!-- The Codex plugin card installer (issue #18) and field-proven Agent Skills travel with every
+       Windows build, so each release zip has codex\ and skills\ next to the server executable. -->
   <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
     <None Include="..\..\integrations\codex\*" LinkBase="codex" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\skills\**" LinkBase="skills" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

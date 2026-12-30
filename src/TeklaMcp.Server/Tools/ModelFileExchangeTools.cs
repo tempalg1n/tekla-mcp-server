@@ -27,8 +27,10 @@ public static class ModelFileExchangeTools
         "fields (comma-separated, default 'guid,id,type,name,class,profile,material,assemblyPos," +
         "lengthMm,weightKg'): add 'solidAabb' for the world bounding box of Part.GetSolid(), " +
         "'startPoint'/'endPoint', 'contourPoints' (ContourPlate/PolyBeam), 'coordSystem' " +
-        "(origin + X/Y/Z axes), 'cog', 'finish', and 'uda:NAME' for any user-defined attribute. " +
-        "Ask only for what you need: solidAabb costs a GetSolid() per object (~1.5 ms live).\n" +
+        "(origin + X/Y/Z axes), 'cog', 'finish', numbering-audit fields ('partPos', 'partPrefix', " +
+        "'partStartNumber', 'assemblyPrefix', 'assemblyStartNumber', 'phase', 'ownerAssemblyGuid', " +
+        "'ownerAssemblyId', 'mainPartGuid', 'parentAssemblyGuid'), and 'uda:NAME' for any user-defined " +
+        "attribute. Ask only for what you need: solidAabb costs a GetSolid() per object (~1.5 ms live).\n" +
         "PAGING: a whole-model export with geometry takes longer than the ~60 s an MCP client " +
         "waits, and a lost response loses the whole call. Pass maxObjects (~30000 is a safe page " +
         "with solidAabb) and, while truncated=true, repeat with cursor=nextCursor AND append=true " +
@@ -204,4 +206,74 @@ public static class ModelFileExchangeTools
             Append = append,
         });
     }
+
+    [McpServerTool(Name = "tekla_export_ifc", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
+    [Description(
+        "Export the model (or current selection / explicit GUID list) to an IFC4 file via the Tekla " +
+        "Open API (Tekla 2022+; returns a clear refusal on 2021). Paths must be absolute under " +
+        "TEKLA_MCP_FILE_ROOT (default %LOCALAPPDATA%\\TeklaMcp\\exchange plus the model folder) with " +
+        "extension .ifc or .ifczip. Preview by default (apply=false); apply=true writes the file and " +
+        "returns fileSizeBytes, sha256 and modelHasUnsavedChanges.")]
+    public static IfcExportResult ExportIfc(
+        ITeklaModelService model,
+        [Description("Absolute output file path ending in .ifc or .ifczip.")] string path,
+        [Description("Export scope: 'all' (default), 'selection', or 'guids'.")] string scope = "all",
+        [Description("With scope='guids': comma/semicolon/newline separated object GUIDs.")] string? guids = null,
+        [Description("With scope='selection'/'guids': include whole assemblies (Tekla 2026+ API). Default false.")] bool includeAssemblies = false,
+        [Description("IFC view type: 'reference_view' (default), 'design_transfer_view', 'precast_view', or 'bridge_view'.")] string viewType = "reference_view",
+        [Description("Coordinate origin: 'global' (default), 'work_plane', or 'base_point'.")] string basePoint = "global",
+        [Description("Base point GUID when basePoint='base_point' (optional).")] string basePointGuid = "",
+        [Description("Comma/semicolon separated property-set XML file paths (optional).")] string? propertySets = null,
+        [Description("Include bolts. Default true.")] bool exportBolts = true,
+        [Description("Include welds. Default false.")] bool exportWelds = false,
+        [Description("Include grids. Default false.")] bool exportGrids = false,
+        [Description("Include reinforcement. Default true.")] bool exportRebars = true,
+        [Description("Include assemblies. Default true.")] bool exportAssemblies = true,
+        [Description("Safety switch: set true to run the export. Default false = preview only.")] bool apply = false,
+        [Description(ToolHelpers.ExpectedModelPathDescription)] string? expectedModelPath = null)
+        => ToolHelpers.Write(model, expectedModelPath, () => model.ExportIfc(new IfcExportRequest
+        {
+            Path = path,
+            Scope = scope,
+            Guids = ToolHelpers.ParseList(guids),
+            IncludeAssemblies = includeAssemblies,
+            ViewType = viewType,
+            BasePoint = basePoint,
+            BasePointGuid = basePointGuid ?? "",
+            PropertySets = ToolHelpers.ParseList(propertySets),
+            ExportBolts = exportBolts,
+            ExportWelds = exportWelds,
+            ExportGrids = exportGrids,
+            ExportRebars = exportRebars,
+            ExportAssemblies = exportAssemblies,
+        }, apply));
+
+    [McpServerTool(Name = "tekla_export_wireframe", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
+    [Description("Export analytical/wireframe centreline members (beams, columns, polybeam segments, " +
+                 "optionally plates) with nodes merged within nodeToleranceMm to a JSON file under " +
+                 "TEKLA_MCP_FILE_ROOT for external FEM structural checks (issue #48 §6). Preview unless apply=true.")]
+    public static WireframeExportResult ExportWireframe(
+        ITeklaModelService model,
+        [Description("Absolute output file path ending in .json.")] string path,
+        [Description("Node merge tolerance in mm. Default 5.")] double nodeToleranceMm = 5.0,
+        [Description("Restrict to current UI selection. Default false.")] bool useSelection = false,
+        [Description("Optional Tekla phase filter.")] int? phase = null,
+        [Description("Optional object class filter.")] string? @class = null,
+        [Description("Optional profile substring filter.")] string? profile = null,
+        [Description("Optional bounding-box minimum 'x,y,z' (mm).")] string? bboxMin = null,
+        [Description("Optional bounding-box maximum 'x,y,z' (mm).")] string? bboxMax = null,
+        [Description("Include contour plates (currently reserved). Default false.")] bool includePlates = false,
+        [Description("Maximum objects to scan (max 50000). Default 10000.")] int maxObjects = 10000,
+        [Description("Set true to write the JSON file. Default false = preview.")] bool apply = false,
+        [Description(ToolHelpers.ExpectedModelPathDescription)] string? expectedModelPath = null)
+        => ToolHelpers.Write(model, expectedModelPath, () => model.ExportWireframe(new WireframeExportRequest
+        {
+            Path = path,
+            Query = ToolHelpers.BuildQuery(
+                @class: @class, profile: profile, useSelection: useSelection,
+                bboxMin: bboxMin, bboxMax: bboxMax, phase: phase),
+            NodeToleranceMm = nodeToleranceMm,
+            IncludePlates = includePlates,
+            MaxObjects = Math.Max(1, Math.Min(maxObjects, 50000)),
+        }, apply));
 }
