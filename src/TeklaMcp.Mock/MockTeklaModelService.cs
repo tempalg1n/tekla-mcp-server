@@ -41,6 +41,8 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
         new Dictionary<string, List<DrawingViewInfo>>(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, List<DrawingObjectInfo>> _drawingObjectsByDrawing =
         new Dictionary<string, List<DrawingObjectInfo>>(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Dictionary<string, string>> _drawingUdasByKey =
+        new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
     private List<ModelObjectInfo> _selectedObjects;
     private string? _activeDrawingKey;
     private int _nextId = 100000;
@@ -53,6 +55,12 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
         {
             _drawingViewsByDrawing[drawing.Key] = new List<DrawingViewInfo>();
             _drawingObjectsByDrawing[drawing.Key] = new List<DrawingObjectInfo>();
+            _drawingUdasByKey[drawing.Key] = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        }
+        if (_drawings.Count > 0)
+        {
+            _drawingUdasByKey[_drawings[0].Key]["DR_TITLE_BLOCK"] = "STD";
+            _drawingUdasByKey[_drawings[0].Key]["ru_list"] = "1";
         }
         if (!string.IsNullOrWhiteSpace(_activeDrawingKey))
         {
@@ -81,9 +89,14 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
     public ConnectionInfo GetConnectionInfo() => new()
     {
         Connected = true,
+        ApiConnected = true,
         ModelOpen = true,
+        ModelReady = true,
         ModelName = _modelName,
         ModelPath = _modelPath,
+        ModelLastSavedUtc = "2026-12-29T12:00:00Z",
+        ModelDbSizeBytes = 1048576,
+        ModelFingerprint = "1048576:639341424000000000",
         TeklaVersion = "2026 (mock)",
         Backend = BackendName,
         Message = "Synthetic data — no Tekla involved.",
@@ -171,40 +184,7 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
             var guidSet = new HashSet<string>(query.GuidIn.Where(x => !string.IsNullOrWhiteSpace(x)), StringComparer.OrdinalIgnoreCase);
             q = q.Where(o => guidSet.Contains(o.Guid));
         }
-        if (!string.IsNullOrWhiteSpace(query.Type)) q = q.Where(o => Eq(o.Type, query.Type));
-        if (!string.IsNullOrWhiteSpace(query.Class)) q = q.Where(o => Eq(o.Class, query.Class));
-        if (!string.IsNullOrWhiteSpace(query.Profile)) q = q.Where(o => Contains(o.Profile, query.Profile));
-        if (!string.IsNullOrWhiteSpace(query.Material)) q = q.Where(o => Contains(o.Material, query.Material));
-        if (!string.IsNullOrWhiteSpace(query.NameContains)) q = q.Where(o => Contains(o.Name, query.NameContains));
-        if (!string.IsNullOrWhiteSpace(query.UdaName) && query.UdaIsEmpty)
-        {
-            // "Not processed yet" — an object with no value in that field at all.
-            q = q.Where(o =>
-                !_udasByGuid.TryGetValue(o.Guid, out var udas) ||
-                !udas.TryGetValue(query.UdaName!, out var value) ||
-                string.IsNullOrWhiteSpace(value));
-        }
-        else if (!string.IsNullOrWhiteSpace(query.UdaName) && !string.IsNullOrWhiteSpace(query.UdaEquals))
-        {
-            q = q.Where(o =>
-            {
-                if (!_udasByGuid.TryGetValue(o.Guid, out var udas)) return false;
-                return udas.TryGetValue(query.UdaName!, out var value) &&
-                       string.Equals(value, query.UdaEquals, StringComparison.OrdinalIgnoreCase);
-            });
-        }
-        if (!string.IsNullOrWhiteSpace(query.AttributeName))
-        {
-            q = q.Where(o =>
-            {
-                if (!TryGetAttributeValue(o, query.AttributeName!, out var value)) return false;
-                if (!string.IsNullOrWhiteSpace(query.AttributeEquals) &&
-                    !Eq(value, query.AttributeEquals)) return false;
-                if (!string.IsNullOrWhiteSpace(query.AttributeContains) &&
-                    !Contains(value, query.AttributeContains)) return false;
-                return true;
-            });
-        }
+        q = q.Where(o => MatchesFilters(o, query));
         return Limit(q.ToList(), limit);
     }
 
@@ -776,6 +756,11 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
             if (!string.IsNullOrWhiteSpace(mod.Material)) obj.Material = mod.Material!;
             if (!string.IsNullOrWhiteSpace(mod.Class)) obj.Class = mod.Class!;
             if (!string.IsNullOrWhiteSpace(mod.Name)) obj.Name = mod.Name!;
+            if (mod.Phase.HasValue) obj.Phase = mod.Phase.Value;
+            if (!string.IsNullOrWhiteSpace(mod.PartPrefix)) obj.PartPrefix = mod.PartPrefix!.Trim();
+            if (mod.PartStartNumber.HasValue) obj.PartStartNumber = mod.PartStartNumber.Value;
+            if (!string.IsNullOrWhiteSpace(mod.AssemblyPrefix)) obj.AssemblyPrefix = mod.AssemblyPrefix!.Trim();
+            if (mod.AssemblyStartNumber.HasValue) obj.AssemblyStartNumber = mod.AssemblyStartNumber.Value;
             var position = ResolveMockPosition(mod.MatchPositionGuid, mod.Position, obj.Position);
             if (position != null) obj.Position = position;
             if (mod.SwapHandles) SwapEnds(obj);
@@ -993,7 +978,7 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
 
     // ---------------------------------------------------------------- drawings ----
 
-    public DrawingStatusInfo GetDrawingStatus()
+    public DrawingStatusInfo GetDrawingStatus(IReadOnlyList<string>? udaNames = null)
     {
         var active = _drawings.FirstOrDefault(d =>
             string.Equals(d.Key, _activeDrawingKey, StringComparison.OrdinalIgnoreCase));
@@ -1003,7 +988,7 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
         {
             Connected = true,
             AnyDrawingOpen = active != null,
-            ActiveDrawing = active,
+            ActiveDrawing = active != null ? CloneDrawingWithUdas(active, udaNames) : null,
             UnsavedMcpWrites = active != null ? _drawingSaves.UnsavedWrites : 0,
             Backend = BackendName,
             Message = "Synthetic drawing data — no Tekla involved.",
@@ -1013,11 +998,17 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
     public IReadOnlyList<DrawingInfo> FindDrawings(DrawingQuery query, int? limit = null)
     {
         query = query ?? new DrawingQuery();
+        foreach (var drawing in _drawings)
+            drawing.IsActive = string.Equals(drawing.Key, _activeDrawingKey, StringComparison.OrdinalIgnoreCase);
+
         IEnumerable<DrawingInfo> rows = _drawings;
+        if (query.ActiveOnly) rows = rows.Where(d => d.IsActive);
         if (query.SelectedOnly) rows = rows.Take(Math.Min(2, _drawings.Count));
         if (query.KeyIn != null && query.KeyIn.Count > 0)
         {
-            var keys = new HashSet<string>(query.KeyIn, StringComparer.OrdinalIgnoreCase);
+            var validKeys = query.KeyIn.Where(k => !string.IsNullOrWhiteSpace(k)).ToList();
+            if (validKeys.Count == 0) return new List<DrawingInfo>();
+            var keys = new HashSet<string>(validKeys, StringComparer.OrdinalIgnoreCase);
             rows = rows.Where(d => keys.Contains(d.Key));
         }
         if (!string.IsNullOrWhiteSpace(query.Type))
@@ -1037,9 +1028,10 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
         if (query.IsReadyForIssue.HasValue)
             rows = rows.Where(d => d.IsReadyForIssue == query.IsReadyForIssue.Value);
 
-        foreach (var drawing in _drawings)
-            drawing.IsActive = string.Equals(drawing.Key, _activeDrawingKey, StringComparison.OrdinalIgnoreCase);
-        return Limit(rows.ToList(), limit);
+        var matched = Limit(rows.ToList(), limit);
+        if (query.UdaNames != null && query.UdaNames.Count > 0)
+            return matched.Select(d => CloneDrawingWithUdas(d, query.UdaNames)).ToList();
+        return matched;
     }
 
     public DrawingModelObjectResult GetDrawingModelObjects(
@@ -1138,7 +1130,9 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
                 id.Id == o.ObjectId && id.Id2 == o.ObjectId2));
         if (query.TypeIn != null && query.TypeIn.Count > 0)
         {
-            var types = new HashSet<string>(query.TypeIn, StringComparer.OrdinalIgnoreCase);
+            var validTypes = query.TypeIn.Where(t => !string.IsNullOrWhiteSpace(t)).ToList();
+            if (validTypes.Count == 0) return new List<DrawingObjectInfo>();
+            var types = new HashSet<string>(validTypes, StringComparer.OrdinalIgnoreCase);
             rows = rows.Where(o => types.Contains(o.Type));
         }
         if (query.ViewIndex.HasValue) rows = rows.Where(o => o.ViewIndex == query.ViewIndex.Value);
@@ -1296,6 +1290,7 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
             _drawings.Add(drawing);
             _drawingViewsByDrawing[drawing.Key] = new List<DrawingViewInfo>();
             _drawingObjectsByDrawing[drawing.Key] = new List<DrawingObjectInfo>();
+            _drawingUdasByKey[drawing.Key] = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             result.CreatedCount++;
         }
         return result;
@@ -1351,6 +1346,7 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
     {
         var result = NewDrawingResult("modify_drawings", apply);
         modification = modification ?? new DrawingModification();
+        var hasUdas = modification.UdaUpdates != null && modification.UdaUpdates.Count > 0;
         if (modification.Name == null &&
             modification.Title1 == null &&
             modification.Title2 == null &&
@@ -1358,15 +1354,39 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
             !modification.IsFrozen.HasValue &&
             !modification.IsLocked.HasValue &&
             !modification.IsMasterDrawing.HasValue &&
-            !modification.IsReadyForIssue.HasValue)
+            !modification.IsReadyForIssue.HasValue &&
+            !hasUdas)
         {
             result.Message = "No drawing fields were supplied to modify.";
             return result;
         }
-        var targets = FindDrawings(query, limit ?? 200).ToList();
+        var udaKeys = hasUdas ? modification.UdaUpdates!.Keys.ToList() : null;
+        var targets = FindMockDrawings(query, limit ?? 200);
         result.PlannedCount = targets.Count;
-        result.DrawingPreview.AddRange(targets.Take(20));
-        if (!apply) return result;
+        if (!apply)
+        {
+            foreach (var d in targets.Take(20))
+            {
+                var preview = CloneDrawingWithUdas(d, udaKeys, includeMissingKeys: hasUdas);
+                if (modification.Name != null) preview.Name = modification.Name;
+                if (modification.Title1 != null) preview.Title1 = modification.Title1;
+                if (modification.Title2 != null) preview.Title2 = modification.Title2;
+                if (modification.Title3 != null) preview.Title3 = modification.Title3;
+                if (modification.IsFrozen.HasValue) preview.IsFrozen = modification.IsFrozen.Value;
+                if (modification.IsLocked.HasValue) preview.IsLocked = modification.IsLocked.Value;
+                if (modification.IsMasterDrawing.HasValue) preview.IsMasterDrawing = modification.IsMasterDrawing.Value;
+                if (modification.IsReadyForIssue.HasValue) preview.IsReadyForIssue = modification.IsReadyForIssue.Value;
+                if (hasUdas)
+                {
+                    preview.Udas ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var kv in modification.UdaUpdates!)
+                        preview.Udas[kv.Key] = kv.Value ?? "";
+                }
+                result.DrawingPreview.Add(preview);
+            }
+            return result;
+        }
+        var touchedActive = false;
         foreach (var d in targets)
         {
             if (modification.Name != null) d.Name = modification.Name;
@@ -1377,9 +1397,23 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
             if (modification.IsLocked.HasValue) d.IsLocked = modification.IsLocked.Value;
             if (modification.IsMasterDrawing.HasValue) d.IsMasterDrawing = modification.IsMasterDrawing.Value;
             if (modification.IsReadyForIssue.HasValue) d.IsReadyForIssue = modification.IsReadyForIssue.Value;
+            if (hasUdas)
+            {
+                if (!_drawingUdasByKey.TryGetValue(d.Key, out var udas))
+                {
+                    udas = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    _drawingUdasByKey[d.Key] = udas;
+                }
+                foreach (var kv in modification.UdaUpdates!)
+                    udas[kv.Key] = kv.Value ?? "";
+            }
             d.ModificationDate = DateTime.UtcNow;
             result.ModifiedCount++;
+            if (Eq(d.Key, _activeDrawingKey)) touchedActive = true;
         }
+        foreach (var d in targets.Take(20))
+            result.DrawingPreview.Add(CloneDrawingWithUdas(d, udaKeys, includeMissingKeys: hasUdas));
+        if (touchedActive) _drawingSaves.Committed(result);
         return result;
     }
 
@@ -1392,7 +1426,13 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
     {
         var op = (operation ?? "").Trim().ToLowerInvariant();
         var result = NewDrawingResult(op + "_drawings", apply);
-        var targets = FindDrawings(query, limit ?? 200).ToList();
+        if (op == "delete" && !DrawingSelectors.HasDrawingScope(query))
+        {
+            result.Outcome = apply ? WriteOutcome.NotWritten : WriteOutcome.Planned;
+            result.Message = "Delete requires a key/type/mark/name filter or Drawing List selection.";
+            return result;
+        }
+        var targets = FindMockDrawings(query, limit ?? 200);
         result.PlannedCount = targets.Count;
         result.DrawingPreview.AddRange(targets.Take(20));
         var plannedOutputs = new List<string>();
@@ -1461,6 +1501,7 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
                     _drawings.Remove(drawing);
                     _drawingViewsByDrawing.Remove(drawing.Key);
                     _drawingObjectsByDrawing.Remove(drawing.Key);
+                    _drawingUdasByKey.Remove(drawing.Key);
                     result.DeletedCount++;
                     break;
                 case "issue":
@@ -1694,7 +1735,7 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
             result.Outcome = WriteOutcome.NotWritten;
             return result;
         }
-        var safe = (specs ?? new List<DrawingObjectSpec>()).Take(200).ToList();
+        var safe = (specs ?? new List<DrawingObjectSpec>()).Take(DrawingTableBuilder.MaxObjects).ToList();
         result.PlannedCount = safe.Count;
         var views = GetActiveMockDrawingViews();
         var objects = GetActiveMockDrawingObjects();
@@ -1820,18 +1861,24 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
                     info.MarkContent = (source.MarkContent ?? new List<MarkContentElement>()).ToList();
                     mark = source.Text;
                 }
-                if (!string.IsNullOrWhiteSpace(spec.ContentText))
+                if (spec.ContentElements != null && spec.ContentElements.Count > 0)
                 {
-                    info.MarkContent = new List<MarkContentElement>
-                    {
-                        new MarkContentElement { Kind = "text", Value = spec.ContentText! },
-                    };
-                    mark = spec.ContentText!;
+                    info.MarkContent = spec.ContentElements.Select(ToMockMarkElement).ToList();
+                    mark = MockMarkText(info.MarkContent);
+                }
+                else if (!string.IsNullOrWhiteSpace(spec.ContentText))
+                {
+                    info.MarkContent = DrawingMarkContent.Parse(spec.ContentText!).Select(ToMockMarkElement).ToList();
+                    mark = MockMarkText(info.MarkContent);
                 }
                 info.Text = mark;
                 info.IsEmptyMark = mark.Trim().Length == 0;
                 info.RelatedObjectType = marked == null ? null : "Part";
             }
+            if (!string.IsNullOrWhiteSpace(spec.FontName)) info.FontName = spec.FontName;
+            if (spec.FontHeight.HasValue) info.FontHeight = spec.FontHeight;
+            if (spec.FontBold.HasValue) info.FontBold = spec.FontBold;
+            if (spec.FontItalic.HasValue) info.FontItalic = spec.FontItalic;
             validSequence++;
             result.ObjectPreview.Add(info);
             if (!apply) continue;
@@ -1851,13 +1898,25 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
         modification = modification ?? new DrawingObjectModification();
         var result = NewDrawingResult(
             modification.Delete ? "delete_drawing_objects" : "modify_drawing_objects", apply);
+        if (!DrawingSelectors.HasDrawingObjectScope(query))
+        {
+            result.Outcome = apply ? WriteOutcome.NotWritten : WriteOutcome.Planned;
+            result.Message = "Refusing an unscoped drawing-object mutation. Supply objectIds, types, or useSelection=true.";
+            return result;
+        }
         if (!modification.Delete &&
             modification.Text == null &&
             modification.MoveBy == null &&
             string.IsNullOrWhiteSpace(modification.Visibility) &&
             string.IsNullOrWhiteSpace(modification.AttributeFile) &&
             modification.InsertionPoint == null && modification.LeaderStart == null &&
-            modification.ContentText == null)
+            modification.ContentText == null &&
+            (modification.ContentElements == null || modification.ContentElements.Count == 0) &&
+            modification.MarkName == null &&
+            string.IsNullOrWhiteSpace(modification.FontName) &&
+            !modification.FontHeight.HasValue &&
+            !modification.FontBold.HasValue &&
+            !modification.FontItalic.HasValue)
         {
             result.Message = "No drawing-object changes were supplied.";
             return result;
@@ -1877,13 +1936,24 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
                 continue;
             }
             if (modification.Text != null && obj.Type == "Text") obj.Text = modification.Text;
+            if (modification.MarkName != null)
+            {
+                if (obj.Type == "SectionMark" || obj.Type == "CurvedSectionMark" || obj.Type == "DetailMark")
+                    obj.Text = modification.MarkName;
+                else
+                {
+                    result.Errors.Add(obj.Type + " #" + obj.Index + ": markName can only be changed on SectionMark or DetailMark objects.");
+                    continue;
+                }
+            }
             if (modification.InsertionPoint != null || modification.LeaderStart != null ||
-                modification.ContentText != null)
+                modification.ContentText != null ||
+                (modification.ContentElements != null && modification.ContentElements.Count > 0))
             {
                 if (obj.Type != "Mark")
                 {
                     result.Errors.Add(obj.Type + " #" + obj.Index +
-                                      ": insertionPoint, leaderStart and contentText can only be changed on Mark objects.");
+                                      ": insertionPoint, leaderStart, contentText and contentElements can only be changed on Mark objects.");
                     continue;
                 }
                 if (modification.InsertionPoint != null)
@@ -1891,16 +1961,23 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
                     if (obj.Points.Count == 0) obj.Points.Add(modification.InsertionPoint);
                     else obj.Points[0] = modification.InsertionPoint;
                 }
-                if (modification.ContentText != null)
+                if (modification.ContentElements != null && modification.ContentElements.Count > 0)
                 {
-                    obj.Text = modification.ContentText;
-                    obj.MarkContent = new List<MarkContentElement>
-                    {
-                        new MarkContentElement { Kind = "text", Value = modification.ContentText },
-                    };
-                    obj.IsEmptyMark = modification.ContentText.Trim().Length == 0;
+                    obj.MarkContent = modification.ContentElements.Select(ToMockMarkElement).ToList();
+                    obj.Text = MockMarkText(obj.MarkContent);
+                    obj.IsEmptyMark = obj.Text.Trim().Length == 0;
+                }
+                else if (modification.ContentText != null)
+                {
+                    obj.MarkContent = DrawingMarkContent.Parse(modification.ContentText).Select(ToMockMarkElement).ToList();
+                    obj.Text = MockMarkText(obj.MarkContent);
+                    obj.IsEmptyMark = obj.Text.Trim().Length == 0;
                 }
             }
+            if (!string.IsNullOrWhiteSpace(modification.FontName)) obj.FontName = modification.FontName;
+            if (modification.FontHeight.HasValue) obj.FontHeight = modification.FontHeight;
+            if (modification.FontBold.HasValue) obj.FontBold = modification.FontBold;
+            if (modification.FontItalic.HasValue) obj.FontItalic = modification.FontItalic;
             if (modification.MoveBy != null)
             {
                 foreach (var p in obj.Points)
@@ -1920,6 +1997,29 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
         return result;
     }
 
+    private static MarkContentElement ToMockMarkElement(MarkContentElementSpec spec)
+    {
+        var kind = (spec.Kind ?? "text").Trim().ToLowerInvariant();
+        if (kind == "symbol")
+            return new MarkContentElement
+            {
+                Kind = "symbol",
+                Name = spec.SymbolFile ?? "",
+                Value = (spec.SymbolFile ?? "") + "@" + (spec.SymbolIndex ?? 0),
+            };
+        if (kind == "newline")
+            return new MarkContentElement { Kind = "newline", Value = "\n" };
+        if (kind == "property" || kind == "uda")
+            return new MarkContentElement { Kind = kind, Name = spec.Name ?? "", Value = "[" + (spec.Name ?? "") + "]" };
+        return new MarkContentElement { Kind = "text", Value = spec.Text ?? "" };
+    }
+
+    private static string MockMarkText(IEnumerable<MarkContentElement> elements) =>
+        string.Concat(elements.Select(e =>
+            e.Kind == "newline" ? "\n" :
+            e.Kind == "symbol" ? "{{" + e.Value + "}}" :
+            e.Value ?? ""));
+
     public DrawingWriteResult OperateDrawingMarks(
         DrawingObjectQuery query,
         string operation,
@@ -1927,6 +2027,12 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
         int? limit = null)
     {
         var result = NewDrawingResult((operation ?? "") + "_drawing_marks", apply);
+        if (!DrawingSelectors.HasDrawingObjectScope(query))
+        {
+            result.Outcome = apply ? WriteOutcome.NotWritten : WriteOutcome.Planned;
+            result.Message = "Refusing an unscoped drawing-mark operation. Supply objectIds or useSelection=true.";
+            return result;
+        }
         var targets = FindDrawingObjects(query, limit ?? 200)
             .Where(o => o.Type == "Mark" || o.Type == "MarkBase" || o.Type == "MarkSet")
             .ToList();
@@ -2096,6 +2202,96 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
     /// <summary>Mock writes to the open drawing since its last save (issue #41), like the live backend.</summary>
     private readonly DrawingSaveTracker _drawingSaves = new DrawingSaveTracker();
 
+    private List<DrawingInfo> FindMockDrawings(DrawingQuery query, int limit)
+    {
+        query = query ?? new DrawingQuery();
+        foreach (var drawing in _drawings)
+            drawing.IsActive = string.Equals(drawing.Key, _activeDrawingKey, StringComparison.OrdinalIgnoreCase);
+
+        IEnumerable<DrawingInfo> rows = _drawings;
+        if (query.ActiveOnly) rows = rows.Where(d => d.IsActive);
+        if (query.SelectedOnly) rows = rows.Take(Math.Min(2, _drawings.Count));
+        if (query.KeyIn != null && query.KeyIn.Count > 0)
+        {
+            var validKeys = query.KeyIn.Where(k => !string.IsNullOrWhiteSpace(k)).ToList();
+            if (validKeys.Count == 0) return new List<DrawingInfo>();
+            var keys = new HashSet<string>(validKeys, StringComparer.OrdinalIgnoreCase);
+            rows = rows.Where(d => keys.Contains(d.Key));
+        }
+        if (!string.IsNullOrWhiteSpace(query.Type))
+            rows = rows.Where(d => DrawingTypeMatches(d.Type, query.Type!));
+        if (!string.IsNullOrWhiteSpace(query.MarkContains))
+            rows = rows.Where(d => Contains(d.Mark, query.MarkContains));
+        if (!string.IsNullOrWhiteSpace(query.NameContains))
+            rows = rows.Where(d => Contains(d.Name, query.NameContains));
+        if (!string.IsNullOrWhiteSpace(query.TitleContains))
+            rows = rows.Where(d => Contains(d.Title1 + "\n" + d.Title2 + "\n" + d.Title3, query.TitleContains));
+        if (!string.IsNullOrWhiteSpace(query.AssociatedModelGuid))
+            rows = rows.Where(d => Eq(d.AssociatedModelGuid, query.AssociatedModelGuid));
+        if (!string.IsNullOrWhiteSpace(query.UpToDateStatusContains))
+            rows = rows.Where(d => Contains(d.UpToDateStatus, query.UpToDateStatusContains));
+        if (query.IsIssued.HasValue) rows = rows.Where(d => d.IsIssued == query.IsIssued.Value);
+        if (query.IsLocked.HasValue) rows = rows.Where(d => d.IsLocked == query.IsLocked.Value);
+        if (query.IsReadyForIssue.HasValue)
+            rows = rows.Where(d => d.IsReadyForIssue == query.IsReadyForIssue.Value);
+
+        return Limit(rows.ToList(), limit).ToList();
+    }
+
+    private DrawingInfo CloneDrawingWithUdas(
+        DrawingInfo src,
+        IReadOnlyList<string>? udaNames,
+        bool includeMissingKeys = false)
+    {
+        Dictionary<string, string>? udas = null;
+        if (udaNames != null && udaNames.Count > 0)
+        {
+            udas = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            _drawingUdasByKey.TryGetValue(src.Key, out var stored);
+            foreach (var rawName in udaNames)
+            {
+                var name = (rawName ?? "").Trim();
+                if (name.Length == 0) continue;
+                if (stored != null && stored.TryGetValue(name, out var value))
+                    udas[name] = value;
+                else if (includeMissingKeys)
+                    udas[name] = "";
+            }
+        }
+
+        return new DrawingInfo
+        {
+            Key = src.Key,
+            DrawingId = src.DrawingId,
+            DrawingId2 = src.DrawingId2,
+            DrawingGuid = src.DrawingGuid,
+            Type = src.Type,
+            Mark = src.Mark,
+            Name = src.Name,
+            Title1 = src.Title1,
+            Title2 = src.Title2,
+            Title3 = src.Title3,
+            AssociatedModelGuid = src.AssociatedModelGuid,
+            SheetNumber = src.SheetNumber,
+            IsActive = src.IsActive,
+            IsFrozen = src.IsFrozen,
+            IsIssued = src.IsIssued,
+            IsIssuedButModified = src.IsIssuedButModified,
+            IsLocked = src.IsLocked,
+            IsLockedBy = src.IsLockedBy,
+            IsMasterDrawing = src.IsMasterDrawing,
+            IsReadyForIssue = src.IsReadyForIssue,
+            IsReadyForIssueBy = src.IsReadyForIssueBy,
+            UpToDateStatus = src.UpToDateStatus,
+            CreationDate = src.CreationDate,
+            ModificationDate = src.ModificationDate,
+            IssuingDate = src.IssuingDate,
+            OutputDate = src.OutputDate,
+            PlotFileName = src.PlotFileName,
+            Udas = udas,
+        };
+    }
+
     private static DrawingWriteResult NewDrawingResult(string operation, bool apply) =>
         new DrawingWriteResult { Operation = operation, Applied = apply, Backend = BackendName };
 
@@ -2215,6 +2411,11 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
             Profile = spec.Profile ?? "",
             Material = spec.Material ?? "",
             Finish = "PAINT",
+            Phase = spec.Phase ?? 1,
+            PartPrefix = string.IsNullOrWhiteSpace(spec.PartPrefix) ? "P" : spec.PartPrefix!.Trim(),
+            PartStartNumber = spec.PartStartNumber ?? 1,
+            AssemblyPrefix = string.IsNullOrWhiteSpace(spec.AssemblyPrefix) ? (kind == "beam" ? "B" : "A") : spec.AssemblyPrefix!.Trim(),
+            AssemblyStartNumber = spec.AssemblyStartNumber ?? 1,
             Position = ResolveMockPosition(
                 spec.MatchPositionGuid,
                 spec.Position,
@@ -2312,6 +2513,22 @@ public sealed partial class MockTeklaModelService : ITeklaModelService
         if (!string.IsNullOrWhiteSpace(query.Profile) && !Contains(o.Profile, query.Profile)) return false;
         if (!string.IsNullOrWhiteSpace(query.Material) && !Contains(o.Material, query.Material)) return false;
         if (!string.IsNullOrWhiteSpace(query.NameContains) && !Contains(o.Name, query.NameContains)) return false;
+        if (query.Phase.HasValue && (o.Phase ?? 1) != query.Phase.Value) return false;
+        if (query.BboxMin != null && query.BboxMax != null)
+        {
+            var minX = o.MinX ?? (o.StartX.HasValue && o.EndX.HasValue ? Math.Min(o.StartX.Value, o.EndX.Value) : o.CenterX);
+            var maxX = o.MaxX ?? (o.StartX.HasValue && o.EndX.HasValue ? Math.Max(o.StartX.Value, o.EndX.Value) : o.CenterX);
+            var minY = o.MinY ?? (o.StartY.HasValue && o.EndY.HasValue ? Math.Min(o.StartY.Value, o.EndY.Value) : o.CenterY);
+            var maxY = o.MaxY ?? (o.StartY.HasValue && o.EndY.HasValue ? Math.Max(o.StartY.Value, o.EndY.Value) : o.CenterY);
+            var minZ = o.MinZ ?? (o.StartZ.HasValue && o.EndZ.HasValue ? Math.Min(o.StartZ.Value, o.EndZ.Value) : o.CenterZ);
+            var maxZ = o.MaxZ ?? (o.StartZ.HasValue && o.EndZ.HasValue ? Math.Max(o.StartZ.Value, o.EndZ.Value) : o.CenterZ);
+            if (!minX.HasValue || !maxX.HasValue || !minY.HasValue || !maxY.HasValue || !minZ.HasValue || !maxZ.HasValue)
+                return false;
+            if (maxX.Value < query.BboxMin.X || minX.Value > query.BboxMax.X ||
+                maxY.Value < query.BboxMin.Y || minY.Value > query.BboxMax.Y ||
+                maxZ.Value < query.BboxMin.Z || minZ.Value > query.BboxMax.Z)
+                return false;
+        }
         if (!string.IsNullOrWhiteSpace(query.UdaName) && query.UdaIsEmpty)
         {
             if (_udasByGuid.TryGetValue(o.Guid, out var udas) &&

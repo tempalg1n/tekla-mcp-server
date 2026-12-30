@@ -11,17 +11,32 @@ public sealed class ConnectionInfo
     /// </summary>
     public bool Connected { get; set; }
 
+    /// <summary>Explicit mirror of <see cref="Connected"/>: Open API answered (issue #25 §8).</summary>
+    public bool ApiConnected { get; set; }
+
     /// <summary>
     /// True when a model is open in the connected Tekla (a model path and name). False with
     /// Connected=true means Tekla runs without a model; model tools refuse until one is open.
     /// </summary>
     public bool ModelOpen { get; set; }
 
+    /// <summary>True when both <see cref="ApiConnected"/> and <see cref="ModelOpen"/> hold (issue #25 §8).</summary>
+    public bool ModelReady { get; set; }
+
     /// <summary>Model name, e.g. "MyTower". Empty when not connected.</summary>
     public string ModelName { get; set; } = "";
 
     /// <summary>Absolute path to the model folder. Empty when not connected.</summary>
     public string ModelPath { get; set; } = "";
+
+    /// <summary>Last write time (UTC ISO-8601) of the model's <c>.db1</c> database file, when readable.</summary>
+    public string? ModelLastSavedUtc { get; set; }
+
+    /// <summary>Size in bytes of the model's <c>.db1</c> database file, when readable.</summary>
+    public long? ModelDbSizeBytes { get; set; }
+
+    /// <summary>Cheap change fingerprint (<c>&lt;size&gt;:&lt;lastWriteUtcTicks&gt;</c>) of the model's <c>.db1</c> file.</summary>
+    public string? ModelFingerprint { get; set; }
 
     /// <summary>Tekla Structures version reported by the running instance, if available.</summary>
     public string? TeklaVersion { get; set; }
@@ -56,6 +71,9 @@ public sealed class ConnectionInfo
     /// <summary>The toolsets this server serves (TEKLA_MCP_TOOLSETS); all of them unless the operator narrowed it.</summary>
     public List<string> ServerToolsets { get; set; } = new List<string>();
 
+    /// <summary>True when the server runs in compact description mode (TEKLA_MCP_COMPACT=1; issue #48 §5).</summary>
+    public bool ServerCompact { get; set; }
+
     /// <summary>Tekla Open API version this build was compiled for; only one Tekla year works. Null on Mock.</summary>
     public string? CompiledTeklaVersion { get; set; }
 
@@ -88,4 +106,20 @@ public sealed class ConnectionInfo
     /// "2026-09-30 14:02:11 reconnected (Tekla was restarted): Tekla.Structures.Model, …". Null if never.
     /// </summary>
     public string? LastReconnect { get; set; }
+
+    /// <summary>Optional session label from <c>TEKLA_MCP_SESSION_LABEL</c> (issue #48 §4).</summary>
+    public string? SessionLabel { get; set; }
+
+    /// <summary>In-flight MCP calls tracked by <see cref="OperationTracker"/> (issue #48 §4).</summary>
+    public List<ActiveOperationInfo> ActiveOperations { get; set; } = new List<ActiveOperationInfo>();
+}
+
+/// <summary>One active MCP call reported in <see cref="ConnectionInfo.ActiveOperations"/>.</summary>
+public sealed class ActiveOperationInfo
+{
+    public long CallId { get; set; }
+    public string ToolName { get; set; } = "";
+    public bool IsWrite { get; set; }
+    public string StartedUtc { get; set; } = "";
+    public string? SessionLabel { get; set; }
 }

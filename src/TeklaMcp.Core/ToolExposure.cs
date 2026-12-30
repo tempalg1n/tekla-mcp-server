@@ -14,6 +14,7 @@ public static class ToolExposure
 {
     public const string ReadOnlyVariable = "TEKLA_MCP_READ_ONLY";
     public const string ToolsetsVariable = "TEKLA_MCP_TOOLSETS";
+    public const string CompactVariable = "TEKLA_MCP_COMPACT";
 
     // One toolset per tool file ([Toolset] on the class in TeklaMcp.Server.Tools).
     public const string Core = "core";
@@ -82,10 +83,53 @@ public static class ToolExposure
         "user what you would change; doing it needs the server started without " + ReadOnlyVariable + ".";
 
     /// <summary>
+    /// TEKLA_MCP_COMPACT: unset, blank, 0/false/no/off = off; 1/true/yes/on = on (case-insensitive).
+    /// Unrecognized values keep compact mode OFF and report a warning.
+    /// </summary>
+    public static bool ParseCompact(string? value, out string? warning)
+    {
+        warning = null;
+        var v = (value ?? "").Trim();
+        if (v.Length == 0 || OffValues.Contains(v, StringComparer.OrdinalIgnoreCase)) return false;
+        if (OnValues.Contains(v, StringComparer.OrdinalIgnoreCase)) return true;
+        warning = CompactVariable + "='" + v + "' is not a recognized value, so compact mode is OFF. " +
+                  "Use 1/true/yes/on or 0/false/no/off.";
+        return false;
+    }
+
+    /// <summary>
+    /// One-line summary for compact mode (#48 §5): collapses whitespace, takes the first sentence
+    /// (when terminated by '. ', '! ', '? ' or newline), and caps at <paramref name="maxLength"/>.
+    /// </summary>
+    public static string CompactDescription(string? fullDescription, int maxLength = 140)
+    {
+        if (string.IsNullOrWhiteSpace(fullDescription)) return "";
+        var normalized = fullDescription!.Replace("\r\n", " ").Replace('\n', ' ').Replace('\r', ' ');
+        var parts = normalized.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+        var collapsed = string.Join(" ", parts);
+        if (collapsed.Length == 0) return "";
+
+        var sentenceEnd = -1;
+        for (var i = 0; i < collapsed.Length - 1; i++)
+        {
+            var ch = collapsed[i];
+            if ((ch == '.' || ch == '!' || ch == '?') && collapsed[i + 1] == ' ')
+            {
+                sentenceEnd = i + 1;
+                break;
+            }
+        }
+        var summary = sentenceEnd > 0 ? collapsed.Substring(0, sentenceEnd) : collapsed;
+        if (maxLength > 3 && summary.Length > maxLength)
+            summary = summary.Substring(0, maxLength - 3).TrimEnd() + "...";
+        return summary;
+    }
+
+    /// <summary>
     /// What the connecting agent is told about a reduced tool surface, put before the regular server
     /// instructions (which name tools that may be missing). Empty when every tool is served.
     /// </summary>
-    public static string DescribeMode(bool readOnly, IReadOnlyList<string>? toolsets)
+    public static string DescribeMode(bool readOnly, IReadOnlyList<string>? toolsets, bool compact = false)
     {
         var text = "";
         if (readOnly)
@@ -102,6 +146,11 @@ public static class ToolExposure
                 "the other toolsets (" + string.Join(", ", AllToolsets.Where(t => !toolsets.Contains(t))) +
                 ") are not served here, even where the text below names them. If the job needs one, tell the " +
                 "user which toolset to enable instead of scripting around it.\n\n";
+        if (compact)
+            text +=
+                "COMPACT MODE (" + CompactVariable + "=1): tool descriptions are shortened to one line and " +
+                "parameter descriptions are trimmed from schemas to save context. Call tekla_describe_tool(name) " +
+                "for any tool's full documentation and parameter guide before calling unfamiliar write tools.\n\n";
         return text;
     }
 }

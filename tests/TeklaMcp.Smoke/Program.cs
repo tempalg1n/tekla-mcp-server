@@ -17,10 +17,11 @@ if (!File.Exists(serverDll))
     return 2;
 }
 
-// Three server launches: default, read-only (TEKLA_MCP_READ_ONLY) and one toolset (TEKLA_MCP_TOOLSETS).
+// Four server launches: default, read-only (TEKLA_MCP_READ_ONLY), one toolset (TEKLA_MCP_TOOLSETS), compact (TEKLA_MCP_COMPACT).
 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
 const string ReadOnlyVariable = "TEKLA_MCP_READ_ONLY";
 const string ToolsetsVariable = "TEKLA_MCP_TOOLSETS";
+const string CompactVariable = "TEKLA_MCP_COMPACT";
 
 // --- Default mode: the full tool set -------------------------------------------------------
 IList<McpClientTool> tools;
@@ -37,7 +38,7 @@ await using (var client = await Connect(new Dictionary<string, string?>
 
     Require(client.ServerInfo.Name == "tekla-mcp",
         "initialize returned unexpected server name: " + client.ServerInfo.Name);
-    Require(client.ServerInfo.Version == "0.9.1",
+    Require(client.ServerInfo.Version == "0.10.0",
         "initialize returned unexpected server version: " + client.ServerInfo.Version);
     Require(!string.IsNullOrWhiteSpace(client.ServerInstructions),
         "initialize returned no server instructions.");
@@ -101,6 +102,56 @@ await using (var client = await Connect(new Dictionary<string, string?>
         "Status tool does not report the server identity: " + statusText);
     Require(statusText.Contains("\"serverReadOnly\":false"),
         "Status tool does not report serverReadOnly=false in the default mode: " + statusText);
+    Require(statusText.Contains("\"modelFingerprint\":"),
+        "Status tool does not report modelFingerprint: " + statusText);
+
+    // Issue #58 regressions: empty/separator-only/malformed drawing filters must never widen scope.
+    var unscopedDelete = await CallText(client, "tekla_delete_drawings",
+        new Dictionary<string, object?> { ["apply"] = false });
+    Require(unscopedDelete.Contains("\"plannedCount\":0"),
+        "Unscoped tekla_delete_drawings was not refused: " + unscopedDelete);
+
+    var sepDeleteDrawings = await TryCall(client, "tekla_delete_drawings",
+        new Dictionary<string, object?> { ["keyIn"] = ";", ["apply"] = false });
+    Require(sepDeleteDrawings != null && sepDeleteDrawings.Contains("no valid entries"),
+        "Separator-only tekla_delete_drawings(keyIn=';') was not rejected: " + (sepDeleteDrawings ?? "(accepted)"));
+
+    var objectsBefore = await CallText(client, "tekla_list_drawing_objects", null);
+    var statusBefore = await CallText(client, "tekla_get_drawing_status", null);
+
+    var sepDeleteObjects = await TryCall(client, "tekla_delete_drawing_objects",
+        new Dictionary<string, object?> { ["types"] = ";", ["apply"] = false });
+    Require(sepDeleteObjects != null && sepDeleteObjects.Contains("no valid entries"),
+        "Separator-only tekla_delete_drawing_objects(types=';') was not rejected: " + (sepDeleteObjects ?? "(accepted)"));
+
+    var badIdModify = await TryCall(client, "tekla_modify_drawing_objects",
+        new Dictionary<string, object?> { ["objectIds"] = "12002:typo", ["text"] = "AUDIT", ["apply"] = false });
+    Require(badIdModify != null && badIdModify.Contains("Invalid secondary ID"),
+        "Malformed objectIds='12002:typo' was not rejected: " + (badIdModify ?? "(accepted)"));
+
+    var objectsAfter = await CallText(client, "tekla_list_drawing_objects", null);
+    var statusAfter = await CallText(client, "tekla_get_drawing_status", null);
+    Require(objectsBefore == objectsAfter && statusBefore == statusAfter,
+        "Rejected drawing requests mutated drawing objects or dirty count.");
+
+    var drawingQa = await CallText(client, "tekla_find_drawing_issues",
+        new Dictionary<string, object?> { ["limit"] = 1 });
+    Require(drawingQa.Contains("\"limit\":1") && drawingQa.Contains("\"truncated\":true"),
+        "tekla_find_drawing_issues(limit=1) did not report limit/truncated: " + drawingQa);
+
+    // Issue #59: drawing-level UDAs preview and apply via tekla_modify_drawings + tekla_get_active_drawing.
+    var udaPreview = await CallText(client, "tekla_modify_drawings",
+        new Dictionary<string, object?> { ["activeOnly"] = true, ["udaUpdates"] = "ru_list=7", ["apply"] = false });
+    Require(udaPreview.Contains("\"ru_list\":\"7\""),
+        "tekla_modify_drawings preview did not show planned UDA value: " + udaPreview);
+    var udaApply = await CallText(client, "tekla_modify_drawings",
+        new Dictionary<string, object?> { ["activeOnly"] = true, ["udaUpdates"] = "ru_list=7", ["apply"] = true });
+    Require(udaApply.Contains("\"modifiedCount\":1") && udaApply.Contains("\"ru_list\":\"7\""),
+        "tekla_modify_drawings apply did not update drawing UDA: " + udaApply);
+    var activeWithUda = await CallText(client, "tekla_get_active_drawing",
+        new Dictionary<string, object?> { ["udaNames"] = "ru_list" });
+    Require(activeWithUda.Contains("\"ru_list\":\"7\""),
+        "tekla_get_active_drawing did not return updated drawing UDA: " + activeWithUda);
 
     // A mutating script without the approved hash must be refused before the backend sees it.
     var unapprovedText = await CallText(client, "tekla_run_csharp",
@@ -134,6 +185,30 @@ await using (var client = await Connect(new Dictionary<string, string?>
         });
     Require(refreshFileText.Contains("RefreshFile"),
         "ReferenceModel.RefreshFile was not detected as a mutation: " + refreshFileText);
+
+    // v0.10.0 smoke checks (#60, #48 §5): project info, fasteners, drawing table preview, describe_tool.
+    var projectText = await CallText(client, "tekla_get_project_info", null);
+    Require(projectText.Contains("\"projectNumber\":\"MOCK-2026-01\""),
+        "tekla_get_project_info did not return expected mock projectNumber: " + projectText);
+    var fastenerText = await CallText(client, "tekla_list_fasteners",
+        new Dictionary<string, object?> { ["useSelection"] = true });
+    Require(fastenerText.Contains("\"bolts\":") && fastenerText.Contains("\"welds\":"),
+        "tekla_list_fasteners did not return expected shape: " + fastenerText);
+    var tablePreview = await CallText(client, "tekla_create_drawing_table",
+        new Dictionary<string, object?>
+        {
+            ["origin"] = "10,100,0",
+            ["colWidths"] = "20,30",
+            ["headers"] = new[] { "Pos", "Profile" },
+            ["rows"] = new[] { new[] { "B1", "IPE300" } },
+            ["apply"] = false,
+        });
+    Require(tablePreview.Contains("\"plannedCount\":10"),
+        "tekla_create_drawing_table preview did not plan 10 objects: " + tablePreview);
+    var described = await CallText(client, "tekla_describe_tool",
+        new Dictionary<string, object?> { ["name"] = "tekla_create_beam" });
+    Require(described.Contains("\"found\":true") && described.Contains("\"parameters\":"),
+        "tekla_describe_tool did not describe tekla_create_beam: " + described);
 }
 
 // --- Read-only mode: only readOnlyHint=true tools, writes refused ---------------------------
@@ -196,9 +271,37 @@ await using (var client = await Connect(new Dictionary<string, string?>
         "A reduced tool set does not announce itself in the server instructions.");
 }
 
+// --- Compact mode: shortened descriptions, parameter descriptions trimmed, describe_tool works ---
+var defaultDescLen = tools.Sum(t => (t.Description ?? "").Length);
+int compactDescLen;
+await using (var client = await Connect(new Dictionary<string, string?>
+{
+    [ReadOnlyVariable] = null,
+    [ToolsetsVariable] = null,
+    [CompactVariable] = "1",
+}))
+{
+    var served = await client.ListToolsAsync(options: null, cancellationToken: timeout.Token);
+    Require(served.Count == expectedToolCount,
+        "Compact mode changed tool count: " + served.Count + " != " + expectedToolCount + ".");
+    compactDescLen = served.Sum(t => (t.Description ?? "").Length);
+    Require(compactDescLen < defaultDescLen,
+        "Compact mode did not shrink descriptions (" + compactDescLen + " >= " + defaultDescLen + ").");
+    Require(client.ServerInstructions?.Contains("COMPACT MODE") == true,
+        "Compact mode does not announce itself in server instructions.");
+    var statusText = await CallText(client, "tekla_get_connection_info", null);
+    Require(statusText.Contains("\"serverCompact\":true"),
+        "Status tool does not report serverCompact=true in compact mode: " + statusText);
+    var described = await CallText(client, "tekla_describe_tool",
+        new Dictionary<string, object?> { ["name"] = "tekla_create_beam" });
+    Require(described.Contains("\"found\":true") && described.Contains("GLOBAL points"),
+        "tekla_describe_tool did not return full description in compact mode: " + described);
+}
+
 Console.WriteLine(
     "MCP smoke passed: tekla-mcp " + tools.Count + " unique annotated tools; read-only mode " +
-    readOnlyCount + "; toolset 'drawings' " + drawingsCount + ".");
+    readOnlyCount + "; toolset 'drawings' " + drawingsCount +
+    "; compact descriptions " + compactDescLen + "/" + defaultDescLen + " chars.");
 return 0;
 
 async Task<McpClient> Connect(Dictionary<string, string?> environment)

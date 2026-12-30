@@ -36,12 +36,36 @@ public sealed partial class TeklaModelService
         for (var faults = 0; faults < DrawingEnumeratorFaultLimit; faults++)
         {
             try { return enumerator.MoveNext(); }
-            catch { }
+            catch (Exception ex) when (!ConnectionErrors.IsTeklaConnectionFailure(ex)) { }
         }
         return false;
     }
 
     private static readonly object AutoFetchToggle = new object();
+
+    private static List<TSD.DrawingObject> ReadSelectedDrawingObjects(TSD.DrawingHandler handler)
+    {
+        try
+        {
+            return Drain(handler.GetDrawingObjectSelector().GetSelected());
+        }
+        catch (Exception ex) when (!ConnectionErrors.IsTeklaConnectionFailure(ex))
+        {
+            lock (AutoFetchToggle)
+            {
+                var autoFetch = TSD.DrawingEnumeratorBase.AutoFetch;
+                try
+                {
+                    TSD.DrawingEnumeratorBase.AutoFetch = false;
+                    return Drain(handler.GetDrawingObjectSelector().GetSelected());
+                }
+                finally
+                {
+                    TSD.DrawingEnumeratorBase.AutoFetch = autoFetch;
+                }
+            }
+        }
+    }
 
     /// <summary>
     /// The objects of a view or the sheet, read into a list. With
@@ -324,13 +348,7 @@ public sealed partial class TeklaModelService
 
         List<TSD.DrawingObject>? selected = null;
         if (query.UseSelection)
-        {
-            selected = new List<TSD.DrawingObject>();
-            var enumerator = handler.GetDrawingObjectSelector().GetSelected();
-            while (SafeMoveNext(enumerator))
-                if (enumerator.Current != null)
-                    selected.Add(enumerator.Current);
-        }
+            selected = ReadSelectedDrawingObjects(handler);
 
         var globalIndex = 0;
         bool TryAdd(TSD.DrawingObject obj, TSD.ViewBase view, int viewIndex)
@@ -383,10 +401,14 @@ public sealed partial class TeklaModelService
         if (query.IndexIn != null && query.IndexIn.Count > 0 &&
             !query.IndexIn.Contains(record.Index)) return false;
 
-        if (query.TypeIn != null && query.TypeIn.Count > 0 &&
-            !query.TypeIn.Any(type => string.Equals(
-                type, record.Object.GetType().Name, StringComparison.OrdinalIgnoreCase)))
-            return false;
+        if (query.TypeIn != null && query.TypeIn.Count > 0)
+        {
+            var validTypes = query.TypeIn.Where(t => !string.IsNullOrWhiteSpace(t)).ToList();
+            if (validTypes.Count == 0) return false;
+            if (!validTypes.Any(type => string.Equals(
+                    type, record.Object.GetType().Name, StringComparison.OrdinalIgnoreCase)))
+                return false;
+        }
         if (query.ViewIndex.HasValue && query.ViewIndex.Value != record.ViewIndex) return false;
 
         if (query.ViewId.HasValue)
@@ -488,9 +510,63 @@ public sealed partial class TeklaModelService
             if (info.DimensionDistance.HasValue)
                 info.DimensionDistancePaperMm = info.DimensionDistance.Value / ViewScale(record.View);
         }
+        ReadDrawingObjectFont(record.Object, info);
         if (query.IncludeUdas)
             ReadDrawingObjectUdas(record.Object, info.Udas);
         return info;
+    }
+
+    private static void ReadDrawingObjectFont(TSD.DrawingObject obj, DrawingObjectInfo info)
+    {
+        try
+        {
+            TSD.FontAttributes? font = null;
+            switch (obj)
+            {
+                case TSD.Text text:
+                    font = text.Attributes?.Font;
+                    break;
+                case TSD.LevelMark level:
+                    font = level.Attributes?.Font;
+                    break;
+                case TSD.DimensionSetBase dim:
+                    font = dim.Attributes?.Text?.Font;
+                    break;
+                case TSD.Grid grid:
+                    font = grid.Attributes?.Font;
+                    break;
+                case TSD.Mark mark:
+                    font = FirstContainerFont(mark.Attributes?.Content);
+                    break;
+                case TSD.SectionMarkBase section:
+                    font = FirstContainerFont(section.Attributes?.TagsAttributes?.TagA1?.TagContent);
+                    break;
+                case TSD.DetailMark detail:
+                    font = FirstContainerFont(detail.Attributes?.TagsAttributes?.TagA1?.TagContent);
+                    break;
+            }
+            if (font == null) return;
+            info.FontName = font.Name;
+            info.FontHeight = font.Height;
+            info.FontBold = font.Bold;
+            info.FontItalic = font.Italic;
+        }
+        catch
+        {
+            // Best-effort font read for audits (#60 B5).
+        }
+    }
+
+    private static TSD.FontAttributes? FirstContainerFont(TSD.ContainerElement? content)
+    {
+        if (content == null) return null;
+        foreach (var element in content)
+        {
+            if (element is TSD.TextElement te && te.Font != null) return te.Font;
+            if (element is TSD.PropertyElement pe && pe.Font != null) return pe.Font;
+            if (element is TSD.UserDefinedElement ue && ue.Font != null) return ue.Font;
+        }
+        return null;
     }
 
     private sealed class MarkReading
@@ -1075,6 +1151,7 @@ public sealed partial class TeklaModelService
         if (!attributes.LoadAttributes(modification.AttributeFile))
             throw new InvalidOperationException(
                 "Could not load view attributes file '" + modification.AttributeFile + "'.");
+        RecordLoadedViewAttribute(modification.AttributeFile);
         if (modification.KeepScale) attributes.Scale = scale;
         if (modification.KeepLabel)
         {

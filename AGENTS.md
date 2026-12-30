@@ -100,17 +100,19 @@ Where to find things (verify with `ls` — this list is a map, not a contract):
 
 | Area | Core (Tekla-free) | Mock partial | Tekla partial / helper |
 |---|---|---|---|
-| queries, analytics, UDAs, writes, connections, grids | `Aggregation`, `WriteOutcome.cs` (`WriteOutcome` + `WriteProgress`), `ModelPaths` (write-target check), `Geometry/GridMath` | `MockTeklaModelService.cs` | `TeklaModelService.cs` |
-| components | `ComponentSpecs` | `.Components.cs` | `TeklaComponentService.cs` |
+| queries, analytics, UDAs, writes, connections, grids | `Aggregation`, `WriteOutcome.cs` (`WriteOutcome` + `WriteProgress`), `ModelPaths` (write-target check), `Geometry/GridMath`, `OperationTracker.cs` | `MockTeklaModelService.cs`, `.Release0100Extra.cs` | `TeklaModelService.cs`, `TeklaRelease0100ExtraService.cs` |
+| reinforcement (rebar) | `Models/RebarModels.cs` | `.Rebars.cs` | `TeklaRebarService.cs` |
+| components | `ComponentSpecs` | `.Components.cs` | `TeklaComponentService.cs`, `TeklaRelease0100ExtraService.cs` |
 | model save/open | `ModelPaths` | `.ModelFile.cs` | `TeklaModelFileService.cs` |
 | environment (advanced options, catalogs, API-reference source) | `CatalogListing` | `.Environment.cs` | `TeklaEnvironmentService.cs` |
 | part solids | `Geometry/SolidMath.cs` (`SolidMath`, `SolidBuilder`) | `.Solid.cs` | `TeklaSolidService.cs` |
 | curve geometry | `Geometry/CurveMath` | `.CurveGeometry.cs` | `TeklaCurveGeometryService.cs` |
-| file exchange | `FileExchange/*` (`FilePathPolicy`, `ExportRunner`, `UdaImportRunner`, readers/writers) | `.FileExchange.cs` | `TeklaFileExchangeService.cs` |
-| reference models / IFC | `Ifc/IfcPlacementReader`, `Ifc/ReferencePlacementTransform` | `MockTeklaModelService.cs` | `TeklaModelService.cs` |
+| file exchange & wireframe | `FileExchange/*` (`FilePathPolicy`, `ExportRunner`, `UdaImportRunner`, `WireframeBuilder`, readers/writers) | `.FileExchange.cs` | `TeklaFileExchangeService.cs`, `TeklaOrganizerService.cs` (`ExportWireframe`) |
+| Organizer XML interop | `Organizer/OrganizerModels.cs`, `Organizer/OrganizerXmlParser.cs` | `.Release0100Extra.cs` | `TeklaOrganizerService.cs` |
+| reference models / IFC | `Ifc/IfcPlacementReader`, `Ifc/ReferencePlacementTransform`, `Ifc/ReferenceConverter` | `MockTeklaModelService.cs`, `.Release0100Extra.cs` | `TeklaModelService.cs`, `TeklaReferenceConvertService.cs`, `TeklaRelease0100ExtraService.cs` |
 | schematic + view/drawing capture | `Rendering/*` (`SchematicRenderer`, `ViewProjection`, `RasterCanvas`, `BitmapFont`, `PngEncoder`, `SheetLocator`, `DrawingCapturePlan`) | `.Visual.cs` | `TeklaSchematicService.cs`, `TeklaViewCaptureService.cs`, `TeklaDrawingCaptureService.cs`, `TeklaWindowCapture.cs` (Win32) |
-| drawings | `Models/DrawingInfo.cs`, `Models/DrawingWriteModels.cs` | `MockTeklaModelService.cs` | `TeklaDrawingService.cs`, `TeklaDrawingObjectService.cs`, `TeklaDrawingContentService.cs` |
-| connection lifecycle, assembly loading | `ConnectionErrors`, `ErrorText`, `RemotingChannelNames`, `TeklaBinLayout`, `TeklaAssemblyProbe` | — | `TeklaAssemblyResolver.cs`, `TeklaBackendFactory.cs`, `TeklaRemotingChannel.cs` |
+| drawings & view attributes | `Models/DrawingInfo.cs`, `Models/DrawingWriteModels.cs`, `Models/ViewAttributesModels.cs`, `ViewAttributesCodec.cs` | `MockTeklaModelService.cs`, `.Release0100Extra.cs` | `TeklaDrawingService.cs`, `TeklaDrawingObjectService.cs`, `TeklaDrawingContentService.cs`, `TeklaViewAttributesService.cs` |
+| connection lifecycle, multi-instance, assembly loading | `ConnectionErrors`, `ErrorText`, `RemotingChannelNames`, `TeklaBinLayout`, `TeklaAssemblyProbe`, `Models/InstanceModels.cs` | `.Release0100Extra.cs` | `TeklaAssemblyResolver.cs`, `TeklaBackendFactory.cs`, `TeklaRemotingChannel.cs`, `TeklaInstanceService.cs` |
 
 Scripting: `ScriptPolicy` (syntax gate), `ScriptApprovalGate` (`expectedSha256` binding),
 `ScriptReferenceSelector` (which Tekla DLLs a script compiles against), `ScriptEngine`,
@@ -121,10 +123,12 @@ Tool files (`src/TeklaMcp.Server/Tools/`):
 
 | File | Tools / role |
 |---|---|
-| `ModelInfoTools.cs` | `tekla_get_connection_info`, `tekla_get_model_summary`, `tekla_get_numbering_status` |
-| `ModelQueryTools.cs` | list/find/get-by-GUID/selected objects, solid bbox, control lines |
+| `ModelInfoTools.cs` | `tekla_get_connection_info`, `tekla_get_model_summary`, `tekla_get_numbering_status`, `tekla_get_project_info`, `tekla_list_base_points`, `tekla_list_instances`, `tekla_select_instance` |
+| `ModelQueryTools.cs` | list/find/get-by-GUID/selected objects, `tekla_resolve_ids`, solid bbox, control lines |
 | `ModelWorkflowTools.cs` | count, `sum_weight`, `group_weight_by`, `list_distinct_values`, `select_objects`, `export_objects` |
-| `ModelAnalysisTools.cs` | `tekla_analyze_by_material` |
+| `ModelAnalysisTools.cs` | `tekla_analyze_by_material`, `tekla_rebar_schedule` |
+| `ModelOrganizerTools.cs` | `tekla_read_organizer_template`, `tekla_read_organizer_category`, `tekla_analyze_organizer_scope` |
+| `ModelRebarTools.cs` | `tekla_list_rebars`, `tekla_create_rebar_group`, `tekla_create_rebar_mesh`, `tekla_modify_rebars` |
 | `ModelAssemblyTools.cs` | assembly list/count/parts |
 | `ModelAttributeTools.cs` | `tekla_find_attributes_by_value`, `tekla_discover_udas` |
 | `ModelPropertyTools.cs` | `tekla_get_properties` |
@@ -132,16 +136,16 @@ Tool files (`src/TeklaMcp.Server/Tools/`):
 | `ModelUdaTools.cs` | get/set object UDAs, `tekla_set_udas_by_filter` |
 | `ModelWriteTools.cs` | create beam(s)/column/plate, modify part(s), swap handles, delete |
 | `ModelGeneratorTools.cs` | grid-based generators and fixers (`generate_frame`, `straighten_columns`, …) |
-| `ModelConnectionTools.cs` | list/find/modify/create/copy connections, `tekla_create_component`, profile-connection analysis |
+| `ModelConnectionTools.cs` | list/find/modify/create/copy connections, `tekla_create_component` (`object_group`), `tekla_get_component`, `tekla_modify_component`, profile-connection analysis |
 | `ModelGeometryTools.cs` | grids, `resolve_point`, `get_part_curve_geometry`, `get_part_solid` |
-| `ModelReferenceTools.cs` | `tekla_get_reference_geometry` |
-| `ModelFileExchangeTools.cs` | `export_parts_file`, `set_udas_from_file`, `export_reference_objects_file` |
+| `ModelReferenceTools.cs` | `tekla_list_reference_models`, `tekla_get_reference_geometry`, `tekla_convert_reference_objects` |
+| `ModelFileExchangeTools.cs` | `export_parts_file`, `set_udas_from_file`, `export_reference_objects_file`, `tekla_export_ifc`, `tekla_export_wireframe` |
 | `ModelEnvironmentTools.cs` | `tekla_get_advanced_options`, `tekla_list_catalog` |
 | `ModelLifecycleTools.cs` | `tekla_save_model`, `tekla_open_model` |
 | `ModelVisualTools.cs` | `tekla_capture_view`, `tekla_render_schematic` (image + JSON answers) |
 | `ModelScriptTools.cs` | `run_csharp`, `check_csharp`, `search_api`, `get_api_doc`, `get_api_reference_status` |
-| `ModelMetaTools.cs` | `tekla_report_gap` |
-| `DrawingQueryTools.cs` / `DrawingWriteTools.cs` / `DrawingContentTools.cs` | drawing reads (incl. `tekla_capture_drawing`) / drawing lifecycle + batch writes / views, annotations, dimensions, marks |
+| `ModelMetaTools.cs` | `tekla_report_gap`, `tekla_describe_tool` |
+| `DrawingQueryTools.cs` / `DrawingWriteTools.cs` / `DrawingContentTools.cs` | drawing reads (incl. `tekla_capture_drawing`) / drawing lifecycle + batch writes / views, view attributes (`.vi`/`.vi.filter`), annotations, dimensions, marks |
 | `ToolHelpers.cs`, `DrawingToolHelpers.cs` | shared parsing, `BuildQuery`, the `Write(...)` wrappers (target + outcome) |
 
 ---
@@ -170,7 +174,7 @@ Tool files (`src/TeklaMcp.Server/Tools/`):
    short overview: it lists toolsets, not tools — keep per-tool detail in `docs/tools.md`.
 6. **Bump the smoke's tool count.** `tests/TeklaMcp.Smoke` asserts the EXACT number of registered
    tools, passed as its second argument in BOTH `.github/workflows/ci.yml` and
-   `.github/workflows/release.yml` (currently `120`). Adding or removing a tool without changing
+   `.github/workflows/release.yml` (currently `150`). Adding or removing a tool without changing
    both fails CI. Keep workflows, the documented counts and `tools/list` equal.
 7. Add the user-facing change to `[Unreleased]` in [CHANGELOG.md](CHANGELOG.md), and tests in
    `tests/TeklaMcp.Tests` for any Core/Mock/Scripting logic.
@@ -756,13 +760,13 @@ Add tests when you touch `Core`/`Mock`/`Scripting` logic (keep the project `net8
 ```bash
 dotnet build src/TeklaMcp.Server -c Release
 dotnet run --project tests/TeklaMcp.Smoke -c Release -- \
-  src/TeklaMcp.Server/bin/Release/net8.0/TeklaMcp.Server.dll 120
+  src/TeklaMcp.Server/bin/Release/net8.0/TeklaMcp.Server.dll 150
 ```
 It is what CI and the release workflow run after the unit tests, and it asserts EXACT values:
 
 - **tool count** = the second argument, hard-coded in `.github/workflows/ci.yml` AND
   `.github/workflows/release.yml`. Adding/removing a tool means changing both (and the counts in
-  the READMEs and `docs/`, §4 step 5) in the same change.
+  the READMEs and `docs/`, §4 step 5) in the same change (currently `150`).
 - **server version** = the string hard-coded in `tests/TeklaMcp.Smoke/Program.cs`. A version bump
   touches three places: `<Version>` in `Directory.Build.props`, the smoke's version check, and
   the `?? "x.y.z"` fallback in `src/TeklaMcp.Server/Program.cs`.
@@ -770,9 +774,27 @@ It is what CI and the release workflow run after the unit tests, and it asserts 
   required tools with descriptions/schemas, `tekla_get_connection_info` reporting the server
   identity, and `tekla_run_csharp` refusing a mutating run without `expectedSha256`.
 - **annotations**: every tool declares its hints (§4), and a few spot checks pin the classification.
-- two more launches: `TEKLA_MCP_READ_ONLY=1` must serve exactly the `readOnlyHint=true` tools of
+- extra launches: `TEKLA_MCP_READ_ONLY=1` must serve exactly the `readOnlyHint=true` tools of
   the default listing and refuse write calls; `TEKLA_MCP_TOOLSETS=drawings` must serve `core` +
-  drawings only. Neither count is an argument — they follow from the annotations.
+  drawings only; `TEKLA_MCP_COMPACT=1` must shorten descriptions, set `serverCompact:true`, and keep
+  `tekla_describe_tool` working.
+
+**Git branching, worktree hygiene & AI-agent workflow:**
+
+- `main` is always releasable. Work on short-lived `feat/<slug>`, `fix/<slug>`, or `release/x.y.z`
+  branches.
+- Delete merged branches and prune temporary worktrees immediately (`git worktree remove`,
+  `git worktree prune`). Never leave orphan `claude/*` or `backup/*` branches.
+- End-to-end flow for AI agents: inspect real Tekla XML/API signatures → implement across
+  `Core`/`Mock`/`Tekla`/`Server` → add unit + smoke tests → build all six `TeklaVersion` targets
+  with 0 warnings → test live on a **scratch** model and restore its baseline → update
+  `CHANGELOG.md`, `docs/tools.md`, `docs/tekla-api-notes.md`, `docs/backlog.md`, and READMEs.
+- **Compact mode (`TEKLA_MCP_COMPACT=1`):** start every `[Description]` with a clear first
+  sentence (`ToolExposure.CompactDescription` trims to one line and strips schema parameter
+  descriptions; `tekla_describe_tool` serves the full text).
+- **Agent Skills (`skills/`):** follow the `agentskills.io` layout (`skills/<name>/SKILL.md`),
+  bundled into every Windows `net48` build. Add or edit skills ONLY from real production Tekla
+  workflows — never auto-generate skills by summarizing server code.
 
 **Compile check of every Tekla version (any OS):** CI builds `TeklaMcp.sln` once per
 `TeklaVersion` in the matrix (2021.0.0, 2022.0.10715, 2023.0.1, 2024.0.4, 2025.0.0, 2026.0.3 —

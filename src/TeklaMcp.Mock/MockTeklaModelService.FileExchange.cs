@@ -81,6 +81,66 @@ public sealed partial class MockTeklaModelService
             BackendName,
             new MockUdaImportTarget(this));
 
+    public IfcExportResult ExportIfc(IfcExportRequest request, bool apply)
+    {
+        request = request ?? new IfcExportRequest();
+        var scope = (request.Scope ?? "all").Trim().ToLowerInvariant();
+        var result = new IfcExportResult
+        {
+            Operation = "export_ifc",
+            Applied = apply,
+            Scope = scope,
+            Path = request.Path ?? "",
+            Backend = BackendName,
+        };
+
+        if (scope != "all" && scope != "selection" && scope != "guids")
+        {
+            result.Outcome = apply ? WriteOutcome.NotWritten : WriteOutcome.Planned;
+            result.Message = "scope must be 'all', 'selection', or 'guids'.";
+            return result;
+        }
+
+        if (!ResolveFilePolicy().TryResolveForWrite(request.Path, FilePathPolicy.IfcExtensions, out var fullPath, out var pathError))
+        {
+            result.Outcome = apply ? WriteOutcome.NotWritten : WriteOutcome.Planned;
+            result.Message = pathError;
+            return result;
+        }
+        result.Path = fullPath;
+
+        var count = scope == "all"
+            ? _objects.Count
+            : scope == "selection"
+                ? _selectedObjects.Count
+                : (request.Guids ?? new List<string>()).Count(g => GetObjectByGuid(g) != null);
+        result.ExportedCount = count;
+
+        if (!apply)
+        {
+            result.Outcome = WriteOutcome.Planned;
+            result.Message = $"Preview: would export {count} mock object(s) to '{fullPath}'.";
+            return result;
+        }
+
+        var content =
+            "ISO-10303-21;\r\nHEADER;\r\nFILE_DESCRIPTION(('ViewDefinition [ReferenceView_V1.2]'),'2;1');\r\n" +
+            $"FILE_NAME('{System.IO.Path.GetFileName(fullPath)}','2026-12-29T00:00:00',('mock'),('tekla-mcp'),'tekla-mcp','mock','');\r\n" +
+            "FILE_SCHEMA(('IFC4'));\r\nENDSEC;\r\nDATA;\r\nENDSEC;\r\nEND-ISO-10303-21;\r\n";
+        var bytes = System.Text.Encoding.UTF8.GetBytes(content);
+        System.IO.File.WriteAllBytes(fullPath, bytes);
+        using (var sha = System.Security.Cryptography.SHA256.Create())
+        {
+            var hash = sha.ComputeHash(bytes);
+            result.Sha256 = BitConverter.ToString(hash).Replace("-", "").ToLowerInvariant();
+        }
+        result.FileSizeBytes = bytes.LongLength;
+        result.ModelHasUnsavedChanges = false;
+        result.Outcome = WriteOutcome.Committed;
+        result.Message = $"Mock IFC4 export written ({bytes.LongLength} bytes).";
+        return result;
+    }
+
     // ------------------------------------------------------------------- sources ----
 
     private IEnumerable<DataRow> StreamPartRows(
@@ -142,6 +202,32 @@ public sealed partial class MockTeklaModelService
                 record.CsAxisY = new Point3D(0, 1, 0);
                 record.CsAxisZ = new Point3D(0, 0, 1);
             }
+        }
+
+        if (fieldSet.NeedsPartPos)
+            record.PartPos = string.IsNullOrWhiteSpace(info.AssemblyPos) ? null : "P-" + info.Id;
+
+        if (fieldSet.NeedsNumberingSeries)
+        {
+            var isPart = PartTypeNames.Contains(info.Type);
+            if (isPart)
+            {
+                record.PartPrefix = "P";
+                record.PartStartNumber = 1;
+            }
+            record.AssemblyPrefix = string.Equals(info.Type, "Beam", StringComparison.OrdinalIgnoreCase) ? "B" : "A";
+            record.AssemblyStartNumber = 1;
+        }
+
+        if (fieldSet.NeedsPhase)
+            record.Phase = 1;
+
+        if (fieldSet.NeedsAssemblyHierarchy && !string.IsNullOrWhiteSpace(info.AssemblyPos))
+        {
+            record.OwnerAssemblyGuid = "aaaaaaaa-0000-0000-0000-" + info.Id.ToString("000000000000");
+            record.OwnerAssemblyId = 500000 + info.Id;
+            record.MainPartGuid = info.Guid;
+            record.ParentAssemblyGuid = null;
         }
 
         if (fieldSet.NeedsContour &&

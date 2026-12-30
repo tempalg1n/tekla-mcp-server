@@ -116,19 +116,74 @@ public sealed partial class MockTeklaModelService
             return result;
         }
 
-        var guids = request.Guids.Where(g => !string.IsNullOrWhiteSpace(g)).Select(g => g.Trim()).ToList();
-        var hasTargets = guids.Count > 0 || request.UseSelection;
-        result.TargetsRequested = request.UseSelection ? _selectedObjects.Count : guids.Count;
+        var guids = (request.Guids ?? new List<string>()).Where(g => !string.IsNullOrWhiteSpace(g)).Select(g => g.Trim()).ToList();
+        var ids = (request.Ids ?? new List<int>()).Distinct().ToList();
+        var externalGuids = (request.ExternalGuids ?? new List<string>())
+            .Where(g => !string.IsNullOrWhiteSpace(g)).Select(g => g.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var hasTargets = guids.Count > 0 || ids.Count > 0 || externalGuids.Count > 0 || request.UseSelection;
+
+        var requestedGuids = new List<string>(guids);
+        var extraFound = 0;
+        foreach (var id in ids)
+        {
+            var obj = _objects.FirstOrDefault(o => o.Id == id);
+            if (obj != null)
+            {
+                if (!requestedGuids.Any(g => Eq(g, obj.Guid))) requestedGuids.Add(obj.Guid);
+            }
+            else
+            {
+                result.MissingIds.Add(id);
+            }
+        }
+        var mockRefs = externalGuids.Count > 0 ? BuildMockReferenceObjects() : Array.Empty<ReferenceGeometryInfo>();
+        foreach (var ext in externalGuids)
+        {
+            var obj = _objects.FirstOrDefault(o => o.ExternalGuid != null && Eq(o.ExternalGuid, ext));
+            if (obj != null)
+            {
+                if (!requestedGuids.Any(g => Eq(g, obj.Guid))) requestedGuids.Add(obj.Guid);
+                continue;
+            }
+            var refObj = mockRefs.FirstOrDefault(r => Eq(r.ExternalGuid, ext));
+            if (refObj != null)
+            {
+                extraFound++;
+                result.Legend.Add(new CaptureLegendEntry
+                {
+                    Label = (result.Legend.Count + 1).ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    Guid = refObj.ExternalGuid,
+                    Id = refObj.Id,
+                    Type = "ReferenceModelObject",
+                    Name = refObj.Name,
+                });
+            }
+            else
+            {
+                result.MissingExternalGuids.Add(ext);
+            }
+        }
+
+        result.TargetsRequested = (request.UseSelection ? _selectedObjects.Count : 0) +
+                                  guids.Count + ids.Count + externalGuids.Count;
 
         var scene = GetSchematicScene(new SchematicSceneRequest
         {
-            Query = hasTargets ? new ObjectQuery { GuidIn = guids, UseSelection = request.UseSelection } : new ObjectQuery(),
+            Query = hasTargets
+                ? new ObjectQuery { GuidIn = requestedGuids, UseSelection = request.UseSelection }
+                : new ObjectQuery(),
             MaxFocusObjects = Math.Max(1, request.MaxTargets),
             IncludeContext = true,
             ContextMarginMm = 1e7, // a real view shows the whole model around the targets
         });
         result.MissingGuids = scene.MissingGuids;
-        result.TargetsFound = scene.Items.Count(i => i.Focus);
+        result.TargetsFound = scene.Items.Count(i => i.Focus) + extraFound;
+        if (request.Activate)
+        {
+            result.ViewActivated = false; // mock already has the single view active
+            result.ActiveViewRestored = false;
+        }
 
         var width = Math.Max(320, Math.Min(request.MaxWidth, 1280));
         var render = SchematicRenderer.Render(scene, new SchematicRenderOptions

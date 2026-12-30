@@ -108,12 +108,18 @@ public static class DrawingWriteTools
         [Description("New locked flag; omit to keep.")] bool? isLocked = null,
         [Description("New master-drawing flag; omit to keep.")] bool? isMasterDrawing = null,
         [Description("New ready-for-issue flag; omit to keep.")] bool? isReadyForIssue = null,
+        [Description("Drawing-level UDA updates: 'KEY=VALUE;KEY2=VALUE2' (empty value clears a string UDA).")] string? udaUpdates = null,
+        [Description("Target only the currently open drawing in the drawing editor.")] bool activeOnly = false,
         [Description("Safety cap (default 50).")] int limit = 50,
         [Description("Set true to commit; false returns preview only.")] bool apply = false,
-        [Description(ToolHelpers.ExpectedModelPathDescription)] string? expectedModelPath = null) =>
-        ToolHelpers.Write(model, expectedModelPath, () => model.ModifyDrawings(
-            DrawingToolHelpers.BuildDrawingQuery(
-                keyIn: keyIn, type: type, markContains: markContains, nameContains: nameContains),
+        [Description(ToolHelpers.ExpectedModelPathDescription)] string? expectedModelPath = null)
+    {
+        if (!DrawingSelectors.TryParseKeyValuePairs(udaUpdates, "udaUpdates", out var parsedUdas, out var udaError))
+            throw new ModelContextProtocol.McpException(udaError!);
+        var query = DrawingToolHelpers.BuildDrawingQuery(
+            keyIn: keyIn, type: type, markContains: markContains, nameContains: nameContains, activeOnly: activeOnly);
+        return ToolHelpers.Write(model, expectedModelPath, () => model.ModifyDrawings(
+            query,
             new DrawingModification
             {
                 Name = name,
@@ -124,9 +130,11 @@ public static class DrawingWriteTools
                 IsLocked = isLocked,
                 IsMasterDrawing = isMasterDrawing,
                 IsReadyForIssue = isReadyForIssue,
+                UdaUpdates = parsedUdas,
             },
             apply,
             limit));
+    }
 
     [McpServerTool(Name = "tekla_delete_drawings", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
     [Description("Delete matched drawings. Active drawing cannot be deleted. Preview unless " +
@@ -142,22 +150,20 @@ public static class DrawingWriteTools
         [Description("Set true to delete; false returns preview only.")] bool apply = false,
         [Description(ToolHelpers.ExpectedModelPathDescription)] string? expectedModelPath = null)
     {
-        if (string.IsNullOrWhiteSpace(keyIn) &&
-            string.IsNullOrWhiteSpace(type) &&
-            string.IsNullOrWhiteSpace(markContains) &&
-            string.IsNullOrWhiteSpace(nameContains) &&
-            !selectedOnly)
+        var query = DrawingToolHelpers.BuildDrawingQuery(
+            keyIn: keyIn, type: type, markContains: markContains,
+            nameContains: nameContains, selectedOnly: selectedOnly);
+        if (!DrawingSelectors.HasDrawingScope(query))
             return new DrawingWriteResult
             {
                 Operation = "delete_drawings",
                 Applied = apply,
+                Outcome = apply ? WriteOutcome.NotWritten : WriteOutcome.Planned,
                 Backend = model.GetDrawingStatus().Backend,
                 Message = "Delete requires a key/type/mark/name filter or Drawing List selection.",
             };
-        return Operate(
-            model, "delete", keyIn, type, markContains,
-            nameContains, selectedOnly, limit, apply,
-            expectedModelPath: expectedModelPath);
+        return ToolHelpers.Write(model, expectedModelPath, () => model.OperateDrawings(
+            query, "delete", null, apply, limit));
     }
 
     [McpServerTool(Name = "tekla_issue_drawings", ReadOnly = false, Destructive = true, Idempotent = true, OpenWorld = false)]
@@ -209,12 +215,14 @@ public static class DrawingWriteTools
         [Description("Set true to place views; false returns preview only.")] bool apply = false,
         [Description(ToolHelpers.ExpectedModelPathDescription)] string? expectedModelPath = null)
     {
-        var keys = ToolHelpers.ParseList(key);
+        if (!DrawingSelectors.TryParseTokenList(key, "key", out var keys, out var keyError))
+            throw new ModelContextProtocol.McpException(keyError!);
         if (keys.Count != 1)
             return new DrawingWriteResult
             {
                 Operation = "place_views_drawings",
                 Applied = apply,
+                Outcome = apply ? WriteOutcome.NotWritten : WriteOutcome.Planned,
                 Backend = model.GetDrawingStatus().Backend,
                 Message = "Exactly one non-empty drawing key is required.",
             };

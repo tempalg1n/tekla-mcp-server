@@ -55,4 +55,48 @@ public static class ModelReferenceTools
             maxTotalPoints < 0 ? 0 : (maxTotalPoints > 100000 ? 100000 : maxTotalPoints),
             ToolHelpers.ParseList(externalGuids));
     }
+
+    [McpServerTool(Name = "tekla_list_reference_models", ReadOnly = true, OpenWorld = false)]
+    [Description("Inventory all attached reference models (IFC overlays) with source/active paths, " +
+                 "file existence flags, position, scale, rotation, basePointGuid, visibility, and " +
+                 "revision history (issue #25 §3).")]
+    public static ReferenceModelInventoryResult ListReferenceModels(
+        ITeklaModelService model,
+        [Description("Maximum reference models to return (max 500). Default 200.")] int limit = 200)
+        => model.ListReferenceModels(limit);
+
+    [McpServerTool(Name = "tekla_convert_reference_objects", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]
+    [Description("Bulk-convert IFC reference-model objects to native Tekla beams, columns, or plates " +
+                 "using explicit mapping rules (entity/name/objectType -> kind/profile/material/class). " +
+                 "Computes centrelines and right-handed rotationOffset (inverting sign when start→end " +
+                 "opposes IFC local X). Preview by default (apply=false) (issue #54).")]
+    public static ReferenceConvertResult ConvertReferenceObjects(
+        ITeklaModelService model,
+        [Description("Mapping rules matching entity/nameContains/objectTypeContains to native parts.")] List<ReferenceMappingRule> mappingRules,
+        [Description("Use currently selected ReferenceModelObjects. Default false.")] bool useSelection = false,
+        [Description("Optional comma/semicolon separated reference object integer IDs.")] string? ids = null,
+        [Description("Optional comma/semicolon separated IFC GlobalIds.")] string? externalGuids = null,
+        [Description("Optional reference model title filter.")] string? referenceModelTitle = null,
+        [Description("Optional object name substring filter.")] string? nameContains = null,
+        [Description("Maximum objects to scan/convert (max 200). Default 50.")] int limit = 50,
+        [Description("Set true to insert native parts. Default false = preview.")] bool apply = false,
+        [Description(ToolHelpers.ExpectedModelPathDescription)] string? expectedModelPath = null)
+    {
+        var parsedIds = ToolHelpers.ParseList(ids)
+            .Select(s => int.TryParse(s, out var id) ? (int?)id : null)
+            .Where(x => x.HasValue)
+            .Select(x => x!.Value)
+            .Distinct()
+            .ToList();
+        return ToolHelpers.Write(model, expectedModelPath, () => model.ConvertReferenceObjects(new ReferenceConvertRequest
+        {
+            UseSelection = useSelection,
+            Ids = parsedIds,
+            ExternalGuids = ToolHelpers.ParseList(externalGuids),
+            ReferenceModelTitle = referenceModelTitle,
+            NameContains = nameContains,
+            MappingRules = mappingRules ?? new List<ReferenceMappingRule>(),
+            Limit = limit < 1 ? 1 : (limit > 200 ? 200 : limit),
+        }, apply));
+    }
 }

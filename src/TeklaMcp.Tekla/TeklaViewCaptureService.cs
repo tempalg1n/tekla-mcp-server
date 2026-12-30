@@ -4,9 +4,11 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.Linq;
+using System.Threading;
 using TeklaMcp.Core;
 using TeklaMcp.Core.Models;
 using TeklaMcp.Core.Rendering;
+using TS = Tekla.Structures;
 using TSG = Tekla.Structures.Geometry3d;
 using TSM = Tekla.Structures.Model;
 using TSMUI = Tekla.Structures.Model.UI;
@@ -155,12 +157,46 @@ public sealed partial class TeklaModelService
             result.Message = "View '" + result.ViewName + "' is minimized inside Tekla. Ask the user to restore it.";
             return;
         }
-        if (viewWindow.Covered)
+
+        TSMUI.View? previousActiveView = null;
+        if (viewWindow.Covered || (request.Activate && !viewWindow.Active))
         {
-            result.Message = "View '" + result.ViewName + "' is open but hidden behind '" + viewWindow.CoveredBy +
-                             "'. Only a view visible on screen can be captured: ask the user to activate it or to tile " +
-                             "the view windows. Active view: '" + result.ActiveViewName + "'.";
-            return;
+            if (!request.Activate)
+            {
+                result.Message = "View '" + result.ViewName + "' is open but hidden behind '" + viewWindow.CoveredBy +
+                                 "'. Only a view visible on screen can be captured: pass activate=true to bring it " +
+                                 "forward temporarily (Tekla 2024+), or ask the user to activate it or tile the view " +
+                                 "windows. Active view: '" + result.ActiveViewName + "'.";
+                return;
+            }
+            if (view == null)
+            {
+                result.Message = "The window '" + viewWindow.Title + "' could not be matched to a Tekla view, so it cannot be activated.";
+                return;
+            }
+            previousActiveView = activeView ?? TryGetActiveModelView();
+            var activated = TrySetActiveModelView(view, out var apiAvailable);
+            if (!apiAvailable)
+            {
+                result.Message = "activate=true requires ViewHandler.SetActiveView, which is not available in this Tekla version.";
+                return;
+            }
+            if (!activated)
+            {
+                result.Message = "Tekla refused ViewHandler.SetActiveView for '" + result.ViewName + "'.";
+                return;
+            }
+            result.ViewActivated = true;
+            var activatedWindow = WaitForUncoveredView(modelPath, view.Name, 600);
+            if (activatedWindow == null)
+            {
+                if (request.Restore && previousActiveView != null && !ReferenceEquals(previousActiveView, view))
+                    result.ActiveViewRestored = TrySetActiveModelView(previousActiveView, out _);
+                result.Message = "Activated view '" + result.ViewName + "', but its window remained covered or missing.";
+                return;
+            }
+            viewWindow = activatedWindow;
+            result.ActiveViewName = view.Name;
         }
 
         // --- targets --------------------------------------------------------------------------
@@ -169,6 +205,8 @@ public sealed partial class TeklaModelService
         var needsView = wantsDirection || (targets.Count > 0 && (request.Zoom || request.Highlight || request.Labels));
         if (needsView && view == null)
         {
+            if (request.Restore && result.ViewActivated && previousActiveView != null && !ReferenceEquals(previousActiveView, view))
+                result.ActiveViewRestored = TrySetActiveModelView(previousActiveView, out _);
             result.Message = "The window '" + viewWindow.Title + "' could not be matched to a Tekla view, so the camera and " +
                              "colours cannot be changed. Capture without guids/direction, or pass viewName.";
             return;
@@ -177,6 +215,8 @@ public sealed partial class TeklaModelService
         ViewProjection? projection = null;
         if (wantsDirection && !ViewProjection.TryCreate(request.Direction, out projection, out var directionError))
         {
+            if (request.Restore && result.ViewActivated && previousActiveView != null && !ReferenceEquals(previousActiveView, view))
+                result.ActiveViewRestored = TrySetActiveModelView(previousActiveView, out _);
             result.Message = directionError;
             return;
         }
@@ -187,6 +227,7 @@ public sealed partial class TeklaModelService
         {
             var (mo, info) = targets[i];
             var item = ReadSchematicItem(mo, info, ref budget);
+            var box = item != null ? SchematicSceneTools.BoundsOf(item) : TryReadReportBoundingBox(mo);
             var entry = new CaptureLegendEntry
             {
                 Label = (i + 1).ToString(CultureInfo.InvariantCulture),
@@ -196,7 +237,7 @@ public sealed partial class TeklaModelService
                 Name = info.Name,
                 Profile = info.Profile,
             };
-            legendBoxes.Add((entry, item == null ? null : SchematicSceneTools.BoundsOf(item)));
+            legendBoxes.Add((entry, box));
             result.Legend.Add(entry);
         }
 
@@ -316,15 +357,20 @@ public sealed partial class TeklaModelService
         {
             shot?.Dispose();
             if (request.Restore)
-                RestoreView(view, camera, saved, ghosted, result);
-            else if (result.CameraChanged || result.HighlightApplied || ghosted || result.LabelsDrawn)
-                result.Warnings.Add("restore=false: the view stays zoomed/coloured for the user. Temporary colours and " +
+                RestoreView(view, camera, saved, ghosted, previousActiveView, result);
+            else if (result.CameraChanged || result.HighlightApplied || ghosted || result.LabelsDrawn || result.ViewActivated)
+                result.Warnings.Add("restore=false: the view stays activated/zoomed/coloured for the user. Temporary colours and " +
                                     "numbers disappear when Tekla redraws the view.");
         }
     }
 
     private static void RestoreView(
-        TSMUI.View? view, TSMUI.ViewCamera? camera, CameraState? saved, bool ghosted, ViewCaptureResult result)
+        TSMUI.View? view,
+        TSMUI.ViewCamera? camera,
+        CameraState? saved,
+        bool ghosted,
+        TSMUI.View? previousActiveView,
+        ViewCaptureResult result)
     {
         if (result.HighlightApplied || ghosted)
         {
@@ -349,6 +395,19 @@ public sealed partial class TeklaModelService
             try { result.LabelsCleared = TSMUI.ViewHandler.RedrawView(view); }
             catch (Exception ex) { result.Warnings.Add("Could not redraw the view to remove the numbers: " + ErrorText.Flatten(ex)); }
         }
+        if (result.ViewActivated && previousActiveView != null && !ReferenceEquals(previousActiveView, view))
+        {
+            try
+            {
+                result.ActiveViewRestored = TrySetActiveModelView(previousActiveView, out _);
+                if (!result.ActiveViewRestored)
+                    result.Warnings.Add("Tekla refused to restore the previously active view '" + (previousActiveView.Name ?? "") + "'.");
+            }
+            catch (Exception ex)
+            {
+                result.Warnings.Add("Could not restore the previously active view: " + ErrorText.Flatten(ex));
+            }
+        }
     }
 
     private static List<(TSM.ModelObject Mo, ModelObjectInfo Info)> ResolveCaptureTargets(
@@ -361,7 +420,11 @@ public sealed partial class TeklaModelService
         void Add(TSM.ModelObject mo)
         {
             var info = MapBasic(mo);
-            if (info == null || !seen.Add(info.Guid)) return;
+            if (info == null) return;
+            var key = (!string.IsNullOrEmpty(info.Guid) && info.Guid != Guid.Empty.ToString())
+                ? "guid:" + info.Guid
+                : "id:" + mo.Identifier.ID.ToString(CultureInfo.InvariantCulture);
+            if (!seen.Add(key)) return;
             if (targets.Count >= max) return;
             targets.Add((mo, info));
         }
@@ -374,7 +437,8 @@ public sealed partial class TeklaModelService
                 Add(mo);
             }
         }
-        foreach (var guid in request.Guids.Where(g => !string.IsNullOrWhiteSpace(g)).Select(g => g.Trim())
+        foreach (var guid in (request.Guids ?? new List<string>())
+                     .Where(g => !string.IsNullOrWhiteSpace(g)).Select(g => g.Trim())
                      .Distinct(StringComparer.OrdinalIgnoreCase))
         {
             result.TargetsRequested++;
@@ -382,11 +446,105 @@ public sealed partial class TeklaModelService
             if (mo == null) result.MissingGuids.Add(guid);
             else Add(mo);
         }
+        foreach (var id in (request.Ids ?? new List<int>()).Distinct())
+        {
+            result.TargetsRequested++;
+            TSM.ModelObject? mo = null;
+            try { mo = model.SelectModelObject(new TS.Identifier(id)); }
+            catch (Exception ex) when (!ConnectionErrors.IsTeklaConnectionFailure(ex)) { }
+            if (mo == null) result.MissingIds.Add(id);
+            else Add(mo);
+        }
+        string? lastExtMsg = null;
+        foreach (var extGuid in (request.ExternalGuids ?? new List<string>())
+                     .Where(g => !string.IsNullOrWhiteSpace(g)).Select(g => g.Trim())
+                     .Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            result.TargetsRequested++;
+            var mo = FindByExternalGuid(model, extGuid, out var extMsg);
+            if (!string.IsNullOrWhiteSpace(extMsg) && extMsg != lastExtMsg)
+            {
+                lastExtMsg = extMsg;
+                result.Warnings.Add(extMsg!);
+            }
+            if (mo == null) result.MissingExternalGuids.Add(extGuid);
+            else Add(mo);
+        }
 
         result.TargetsFound = targets.Count;
-        if (result.TargetsRequested > targets.Count + result.MissingGuids.Count && targets.Count >= max)
+        var missing = result.MissingGuids.Count + result.MissingIds.Count + result.MissingExternalGuids.Count;
+        if (result.TargetsRequested > targets.Count + missing && targets.Count >= max)
             result.Warnings.Add("Only the first " + max + " targets were used (maxTargets).");
         return targets;
+    }
+
+    private static bool TrySetActiveModelView(TSMUI.View view, out bool apiAvailable)
+    {
+        var method = typeof(TSMUI.ViewHandler).GetMethod("SetActiveView", new[] { typeof(TSMUI.View) });
+        if (method == null)
+        {
+            apiAvailable = false;
+            return false;
+        }
+        apiAvailable = true;
+        return method.Invoke(null, new object[] { view }) is bool ok && ok;
+    }
+
+    private static TSMUI.View? TryGetActiveModelView()
+    {
+        try
+        {
+            var method = typeof(TSMUI.ViewHandler).GetMethod("GetActiveView", Type.EmptyTypes);
+            return method?.Invoke(null, null) as TSMUI.View;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static TeklaWindowCapture.ViewWindow? WaitForUncoveredView(
+        string modelPath, string? viewName, int timeoutMs)
+    {
+        var watch = Stopwatch.StartNew();
+        do
+        {
+            var refreshed = TeklaWindowCapture.Find(modelPath, out _);
+            var match = refreshed?.Views
+                .Where(w => TeklaWindowCapture.TitleMatches(w.Title, viewName))
+                .OrderByDescending(w => w.Active)
+                .FirstOrDefault();
+            if (match != null && !match.Covered && !match.Minimized) return match;
+            Thread.Sleep(50);
+        } while (watch.ElapsedMilliseconds < timeoutMs);
+        return null;
+    }
+
+    private static Box3D? TryReadReportBoundingBox(TSM.ModelObject mo)
+    {
+        try
+        {
+            double minX = 0, minY = 0, minZ = 0, maxX = 0, maxY = 0, maxZ = 0;
+            if (!mo.GetReportProperty("BOUNDING_BOX_MIN_X", ref minX) ||
+                !mo.GetReportProperty("BOUNDING_BOX_MIN_Y", ref minY) ||
+                !mo.GetReportProperty("BOUNDING_BOX_MIN_Z", ref minZ) ||
+                !mo.GetReportProperty("BOUNDING_BOX_MAX_X", ref maxX) ||
+                !mo.GetReportProperty("BOUNDING_BOX_MAX_Y", ref maxY) ||
+                !mo.GetReportProperty("BOUNDING_BOX_MAX_Z", ref maxZ))
+                return null;
+            if (double.IsNaN(minX) || double.IsNaN(minY) || double.IsNaN(minZ) ||
+                double.IsNaN(maxX) || double.IsNaN(maxY) || double.IsNaN(maxZ) ||
+                double.IsInfinity(minX) || double.IsInfinity(minY) || double.IsInfinity(minZ) ||
+                double.IsInfinity(maxX) || double.IsInfinity(maxY) || double.IsInfinity(maxZ))
+                return null;
+            return new Box3D(
+                new Point3D(minX, minY, minZ),
+                new Point3D(maxX, maxY, maxZ));
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     /// <summary>

@@ -66,8 +66,15 @@ internal static class ToolHelpers
         string? udaName = null,
         string? udaEquals = null,
         string? guidIn = null,
-        bool useSelection = false) =>
-        new ObjectQuery
+        bool useSelection = false,
+        string? bboxMin = null,
+        string? bboxMax = null,
+        int? phase = null)
+    {
+        if (!DrawingSelectors.TryParseTokenList(guidIn, "guidIn", out var guids, out var error))
+            throw new ModelContextProtocol.McpException(error!);
+        ParseBoundingBox(bboxMin, bboxMax, out var min, out var max);
+        return new ObjectQuery
         {
             Type = type,
             Class = @class,
@@ -76,9 +83,34 @@ internal static class ToolHelpers
             NameContains = nameContains,
             UdaName = udaName,
             UdaEquals = udaEquals,
-            GuidIn = ParseList(guidIn),
+            GuidIn = guids,
             UseSelection = useSelection,
+            BboxMin = min,
+            BboxMax = max,
+            Phase = phase,
         };
+    }
+
+    public static void ParseBoundingBox(
+        string? bboxMin,
+        string? bboxMax,
+        out Point3D? min,
+        out Point3D? max)
+    {
+        min = null;
+        max = null;
+        var hasMin = !string.IsNullOrWhiteSpace(bboxMin);
+        var hasMax = !string.IsNullOrWhiteSpace(bboxMax);
+        if (!hasMin && !hasMax) return;
+        if (!hasMin || !hasMax)
+            throw new ModelContextProtocol.McpException("Provide both bboxMin and bboxMax as 'x,y,z' (mm).");
+        var p1 = ParsePoint(bboxMin);
+        var p2 = ParsePoint(bboxMax);
+        if (p1 == null || p2 == null)
+            throw new ModelContextProtocol.McpException("Provide both bboxMin and bboxMax as 'x,y,z' (mm).");
+        min = new Point3D(Math.Min(p1.X, p2.X), Math.Min(p1.Y, p2.Y), Math.Min(p1.Z, p2.Z));
+        max = new Point3D(Math.Max(p1.X, p2.X), Math.Max(p1.Y, p2.Y), Math.Max(p1.Z, p2.Z));
+    }
 
     /// <summary>
     /// Refuses a write-by-filter that has no filter at all. MCP clients drop arguments a tool does
@@ -89,6 +121,7 @@ internal static class ToolHelpers
     public static void RequireWriteScope(ObjectQuery query)
     {
         if (query.UseSelection || query.GuidIn.Count > 0 ||
+            (query.BboxMin != null && query.BboxMax != null) || query.Phase.HasValue ||
             !string.IsNullOrWhiteSpace(query.Type) || !string.IsNullOrWhiteSpace(query.Class) ||
             !string.IsNullOrWhiteSpace(query.Profile) || !string.IsNullOrWhiteSpace(query.Material) ||
             !string.IsNullOrWhiteSpace(query.NameContains) || !string.IsNullOrWhiteSpace(query.UdaName) ||
@@ -216,6 +249,109 @@ internal static class ToolHelpers
         if (result.Applied && result.Outcome == WriteOutcome.NotWritten)
             throw new ModelContextProtocol.McpException(
                 "apply=true failed: nothing was done (operation '" + result.Operation + "'). " + result.Message);
+        return result;
+    }
+
+    public static FastenerWriteResult Write(
+        ITeklaModelService model, string? expectedModelPath, Func<FastenerWriteResult> write)
+    {
+        var target = ResolveTarget(model, expectedModelPath);
+        var result = write();
+        result.Target = target;
+        var touched = result.CreatedCount + result.ModifiedCount;
+        if (string.IsNullOrEmpty(result.Outcome))
+            result.Outcome = WriteOutcome.FromCounts(result.Applied, touched, result.Errors.Count);
+        ThrowIfUnknown(result.Outcome, result.Operation, result);
+        if (result.Applied && touched == 0 && (result.Errors.Count > 0 || !string.IsNullOrWhiteSpace(result.Message)))
+            throw new ModelContextProtocol.McpException(
+                "apply=true failed: no fastener was written (operation '" + result.Operation +
+                "', outcome '" + result.Outcome + "'). " + Summarize(result.Errors, result.Message));
+        return result;
+    }
+
+    public static IfcExportResult Write(
+        ITeklaModelService model, string? expectedModelPath, Func<IfcExportResult> write)
+    {
+        var target = ResolveTarget(model, expectedModelPath);
+        var result = write();
+        result.Target = target;
+        if (string.IsNullOrEmpty(result.Outcome))
+            result.Outcome = result.Applied
+                ? (result.FileSizeBytes.GetValueOrDefault() > 0 ? WriteOutcome.Committed : WriteOutcome.NotWritten)
+                : WriteOutcome.Planned;
+        ThrowIfUnknown(result.Outcome, result.Operation, result);
+        if (result.Applied && result.Outcome == WriteOutcome.NotWritten)
+            throw new ModelContextProtocol.McpException(
+                "apply=true failed: IFC export did not write a file. " + Summarize(result.Errors, result.Message));
+        return result;
+    }
+
+    public static RebarWriteResult Write(
+        ITeklaModelService model, string? expectedModelPath, Func<RebarWriteResult> write)
+    {
+        var target = ResolveTarget(model, expectedModelPath);
+        var result = write();
+        result.Target = target;
+        var touched = result.CreatedCount + result.ModifiedCount;
+        if (string.IsNullOrEmpty(result.Outcome))
+            result.Outcome = WriteOutcome.FromCounts(result.Applied, touched, result.Errors.Count);
+        ThrowIfUnknown(result.Outcome, result.Operation, result);
+        if (result.Applied && touched == 0 && (result.Errors.Count > 0 || !string.IsNullOrWhiteSpace(result.Message)))
+            throw new ModelContextProtocol.McpException(
+                "apply=true failed: no reinforcement was written (operation '" + result.Operation +
+                "', outcome '" + result.Outcome + "'). " + Summarize(result.Errors, result.Message));
+        return result;
+    }
+
+    public static ViewAttributesSaveResult Write(
+        ITeklaModelService model, string? expectedModelPath, Func<ViewAttributesSaveResult> write)
+    {
+        var target = ResolveTarget(model, expectedModelPath);
+        var result = write();
+        result.Target = target;
+        ThrowIfUnknown(result.Outcome, result.Operation, result);
+        if (result.Applied && result.Outcome == WriteOutcome.NotWritten)
+            throw new ModelContextProtocol.McpException(
+                "apply=true failed: view attributes were not written. " + Summarize(result.Errors, result.Message));
+        return result;
+    }
+
+    public static ComponentModifyResult Write(
+        ITeklaModelService model, string? expectedModelPath, Func<ComponentModifyResult> write)
+    {
+        var target = ResolveTarget(model, expectedModelPath);
+        var result = write();
+        result.Target = target;
+        ThrowIfUnknown(result.Outcome, result.Operation, result);
+        if (result.Applied && result.Outcome == WriteOutcome.NotWritten)
+            throw new ModelContextProtocol.McpException(
+                "apply=true failed: component was not modified. " + Summarize(result.Errors, result.Message));
+        return result;
+    }
+
+    public static WireframeExportResult Write(
+        ITeklaModelService model, string? expectedModelPath, Func<WireframeExportResult> write)
+    {
+        var target = ResolveTarget(model, expectedModelPath);
+        var result = write();
+        result.Target = target;
+        ThrowIfUnknown(result.Outcome, result.Operation, result);
+        if (result.Applied && result.Outcome == WriteOutcome.NotWritten)
+            throw new ModelContextProtocol.McpException(
+                "apply=true failed: wireframe export did not write a file. " + Summarize(result.Errors, result.Message));
+        return result;
+    }
+
+    public static ReferenceConvertResult Write(
+        ITeklaModelService model, string? expectedModelPath, Func<ReferenceConvertResult> write)
+    {
+        var target = ResolveTarget(model, expectedModelPath);
+        var result = write();
+        result.Target = target;
+        ThrowIfUnknown(result.Outcome, result.Operation, result);
+        if (result.Applied && result.CreatedCount == 0 && (result.Errors.Count > 0 || !string.IsNullOrWhiteSpace(result.Message)))
+            throw new ModelContextProtocol.McpException(
+                "apply=true failed: no reference objects were converted. " + Summarize(result.Errors, result.Message));
         return result;
     }
 

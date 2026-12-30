@@ -3,18 +3,19 @@
 Every tool of Tekla MCP Server, grouped by area. Overview and quick start: [README](../README.md);
 installation and configuration: [setup.md](setup.md).
 
-All tools use the `tekla_` prefix. The current build exposes **120 tools** in total, including
-**54 drawing-specific tools**.
+All tools use the `tekla_` prefix. The current build exposes **150 tools** in total, including
+**59 drawing-specific tools**.
 
 Every tool declares MCP **tool annotations**, so clients such as Claude Desktop or Codex can
-approve reads without asking and ask before writes: 50 tools are `readOnlyHint=true`; the other 70
+approve reads without asking and ask before writes: 66 tools are `readOnlyHint=true`; the other 84
 also say whether they are `destructiveHint` (can modify or delete what is there) and
 `idempotentHint`. The hints describe what a tool can do with `apply=true`, not its preview
 default. Selection (`tekla_select_objects`, `tekla_select_drawing_objects`), `tekla_capture_view`
 and `tekla_open_drawing` change only the Tekla UI and are marked as non-destructive writers; the
-file exports, `tekla_export_drawings_pdf` and `tekla_report_gap` write files and are not
-read-only either. An operator can also start the server **read-only** or with fewer toolsets — see
-[Read-only mode and toolsets](setup.md#read-only-mode-and-toolsets).
+file exports, `tekla_export_ifc`, `tekla_export_wireframe`, `tekla_export_drawings_pdf` and
+`tekla_report_gap` write files and are not read-only either. An operator can also start the server
+**read-only**, with fewer toolsets, or in **compact description mode** (`TEKLA_MCP_COMPACT=1`) — see
+[Read-only mode, toolsets and compact mode](setup.md#read-only-mode-toolsets-and-compact-mode).
 
 **Contents:** [Model tools](#model-tools) ·
 [Seeing the model](#seeing-the-model--pictures-for-agents) ·
@@ -30,16 +31,23 @@ Read, analyze, select and UDA tools for the open model.
 
 | Tool | Description |
 |---|---|
-| `tekla_get_connection_info` | Check whether a model is open; return name, path, active backend, and which server answered (version, PID, start time, Tekla build/bin folder, running Tekla processes, `lastReconnect`). A lost connection is explained with cause and action instead of a raw remoting error. |
+| `tekla_get_connection_info` | Check whether a model is open; return name, path, model `.db1` fingerprint (`modelLastSavedUtc`, `modelDbSizeBytes`, `modelFingerprint`), `apiConnected`, `modelReady`, `sessionLabel` (`TEKLA_MCP_SESSION_LABEL`), `activeOperations` (in-flight calls excluding itself; overlapping writes are rejected immediately as busy), active backend, and which server answered (version, PID, start time, Tekla build/bin folder, running Tekla processes, `lastReconnect`). A lost connection is explained with cause and action instead of a raw remoting error. |
+| `tekla_list_instances` | List running Tekla Structures processes and (on 2021–2023) published IPC named pipes, plus `switchingSupported`. |
+| `tekla_select_instance` | Switch the connected Tekla instance in-process by `pid` or `channelName` on Tekla 2021–2023 (IPC named pipes). Returns an honest refusal on Tekla 2024+ (`Trimble.Remoting`). |
 | `tekla_report_gap` | Report a missing capability / insufficient data; returns a ready-to-file issue draft. Use instead of scripting around gaps. |
 | `tekla_get_model_summary` | Model-wide summary: object count, total weight, breakdowns by type/class/profile/material. On huge models use `includeWeights=false` / `maxObjects` to keep it fast. |
 | `tekla_get_numbering_status` | Read-only: is numbering of the whole model up to date (`IsNumberingUpToDateAll`), plus the status and current marks of up to 200 parts/assemblies by GUID. Never numbers or saves. |
+| `tekla_get_project_info` | Read `Model.GetProjectInfo()` (project number, name, builder, designer, location, dates, info1/info2, GUID) plus optional project `udaNames`. |
+| `tekla_list_base_points` | List project base points (`ProjectInfo.GetBasePoints()`): name, GUID, coordinates, lat/lon/elevation, angle to north, `isProjectBasePoint`, `isCurrentBasePoint`, and `isLocked` (Tekla 2022+; null on 2021). |
+| `tekla_describe_tool` | Return full description, annotations, toolset and parameter descriptions for one served tool (useful under `TEKLA_MCP_COMPACT=1`). |
 | `tekla_list_objects` | List objects with core properties (with limit; `useSelection` for the UI selection). |
-| `tekla_find_objects` | Search by filters: type, class, profile, material, name, UDA/attribute. `udaIsEmpty=true` selects objects whose UDA is still blank. |
+| `tekla_find_objects` | Search by filters: type, class, profile, material, name, UDA/attribute, optional native `bboxMin`/`bboxMax` (`GetObjectsByBoundingBox`) and `phase`. `udaIsEmpty=true` selects objects whose UDA is still blank. |
 | `tekla_get_object_by_guid` | Fetch a single object by GUID (returns `{ found: false, ... }` when missing). |
+| `tekla_resolve_ids` | Batch-resolve integer Tekla model IDs to GUID, type, name, profile, material, class, phase and `found` flag (up to 500 IDs). |
 | `tekla_get_properties` | Read any named properties (report props, UDAs, built-ins) for an object by GUID; names that resolve to nothing are listed in `notFound`. |
 | `tekla_get_selected_objects` | Return objects currently selected in the Tekla UI. |
-| `tekla_get_reference_geometry` | Inspect IFC/reference objects by selection, integer id or IFC GlobalId: external GUID/entity, dimensions, world AABB, placement and capped face polygons (falls back to parsing the IFC file, labelled via `aabbSource`/`placementSource`). |
+| `tekla_list_reference_models` | List attached reference models (IFC overlays) with source/active paths, file existence flags, position, scale, rotation, `basePointGuid`, visibility, and revision history. |
+| `tekla_get_reference_geometry` | Inspect IFC/reference objects by selection, integer id or IFC GlobalId: external GUID/entity, dimensions, world AABB, placement, `geometryStatus`, and capped face polygons (falls back to parsing the IFC file using base-point coordinates when present, labelled via `aabbSource`/`placementSource`). |
 | `tekla_get_solid_bbox` | Read explicit native-part solid bounding boxes (or current selection). |
 | `tekla_get_part_solid` | The real shape of up to 20 parts: faces with outward normals and the part that produced them (cuts), outer/inner loops, vertices — GLOBAL mm, cuts and fittings applied (or `RAW`). Capped (`maxFaces`/`maxPoints`) with an explicit `truncated` flag; faces are never cut in half. |
 | `tekla_get_part_curve_geometry` | Exact centerline of one part for dimensioning curved members: a PolyBeam's own lines and arcs, or the arc of a curved Beam (one with a `RADIUS`) (center, start/mid/end, radius, sweep, arc length, chord, sagitta), arcs merged per physical bend, inner/outer arcs of round tubes and bars, the modelled contour with chamfers, and optionally every point in an active-drawing view. |
@@ -51,6 +59,11 @@ Read, analyze, select and UDA tools for the open model.
 | `tekla_get_advanced_options` | Read advanced options (`XS_MACRO_DIRECTORY`, `XS_FIRM`, …) as the running Tekla resolves them; optionally split into paths. Unknown options come back as `found=false`. |
 | `tekla_list_catalog` | Page through an environment catalog: library/parametric profiles, materials, components (with numbers) or UDA definitions (optionally per object type). `details=true` adds dimensions, densities, labels. The authoritative "what exists" list next to the sample-based `tekla_discover_udas`. |
 | `tekla_analyze_by_material` | Material breakdown (count + weight per steel grade) over the whole model, unpaged — on large models prefer `tekla_group_weight_by` with `groupBy=material`. |
+| `tekla_list_rebars` | List reinforcement objects (`RebarGroup`, `RebarMesh`, `SingleRebar`, `RebarSet`) attached to explicit `partGuids` or the current UI selection. |
+| `tekla_rebar_schedule` | Reinforcement schedule aggregated by grade, diameter (and optional `class`/`name`) with group count, bar count, total length (m), and total weight (kg). |
+| `tekla_read_organizer_template` | Read-only parser for Tekla Organizer `.propertytemplate` XML files (`<ObjectBrowseTable>`): returns columns, property keys, units, and warnings under `FilePathPolicy`. |
+| `tekla_read_organizer_category` | Read-only parser for Tekla Organizer `.category` XML files (`<ArrayOfCategoryNodeSerialize>`): returns category tree, explicit GUIDs, rules, and warnings under `FilePathPolicy`. |
+| `tekla_analyze_organizer_scope` | Apply an Organizer `.propertytemplate` to explicit GUIDs, selection, or a filtered part query via live model report/UDA properties (labels `source='model-api-via-template'` + `.db1` fingerprint). |
 | `tekla_count_objects` | Count objects matching filters, including `udaIsEmpty` and `useSelection`. No per-object data is materialized. |
 | `tekla_sum_weight` | Sum weight for objects matching filters. Streams without materializing objects; physical parts by default (`partsOnly=false` widens); pages huge models via `maxObjects` + `cursor`. |
 | `tekla_group_weight_by` | Group count + weight by field (`type`, `class`, `profile`, `material`, `name`, `assembly`, `uda:NAME`, `attr:NAME`). Streams (no solids); physical parts by default; pages via `maxObjects` + `cursor`; empty values land in `(none)`, groups beyond `limit` in `(other)`. |
@@ -63,6 +76,7 @@ Read, analyze, select and UDA tools for the open model.
 | `tekla_analyze_profile_connections` | Estimate unique connection/node types for members of a profile. |
 | `tekla_list_connections` | List actual Connection/component objects attached to a part: exact API name/number (the UI shows a different form), primary/secondary GUIDs, UpVector, status. |
 | `tekla_find_connections` | Find connections across many parts (filter/selection/bbox), filter by component name/number and aggregate them by name (`byName`). Its GUIDs feed `tekla_modify_connections`. |
+| `tekla_get_component` | Inspect an existing Component, Connection, or Detail by GUID: identity, primary/secondary inputs, requested attributes, and paged children (`childOffset`/`childLimit`). |
 | `tekla_select_objects` | Select matching objects in the Tekla UI; supports UDA/attribute filters and `guidIn`; `useSelection=true` narrows the current selection; returns `selectedCount` + preview. |
 | `tekla_get_object_udas` | Read UDA fields for an object by GUID. |
 | `tekla_set_object_udas` | Set UDAs on one object (`apply=false` by default). |
@@ -78,7 +92,7 @@ drawing.
 
 | Tool | Description |
 |---|---|
-| `tekla_capture_view` | Screenshot of a **live Tekla model view**: exactly what Tekla renders (profiles, bolts, welds, cuts, reference models, class colours). Default: the active view as it is, no side effects. With `guids`/`useSelection` it zooms to the targets, colours them red and ghosts everything else; `labels=true` numbers them; `direction` rotates a 3D view. `restore=true` (default) puts camera and colours back right after the capture. Windows + live Tekla; the mock returns a labelled schematic stand-in. |
+| `tekla_capture_view` | Screenshot of a **live Tekla model view**: exactly what Tekla renders (profiles, bolts, welds, cuts, reference models, class colours). Default: the active view as it is, no side effects. With `guids`/`ids`/`externalGuids`/`useSelection` it zooms to the targets (including IFC reference objects), colours them red and ghosts everything else; `labels=true` numbers them; `direction` rotates a 3D view; `activate=true` temporarily brings a covered open view forward (Tekla 2024+). `restore=true` (default) puts active view, camera and colours back right after the capture. Windows + live Tekla; the mock returns a labelled schematic stand-in. |
 | `tekla_render_schematic` | **Beta.** Numbered schematic drawn by the server itself — plan, elevations or iso — with focus objects (GUIDs, selection or the usual filters) in colour, context parts in grey, grid axes with their real labels, levels, coordinate ticks and a legend (number → GUID, pixel → mm). No Tekla UI involved; works on the mock too. Geometry is simplified (reference lines, contours, bounding boxes) and dense models can look cluttered — narrow the scope with `region` or filters. |
 
 > **What the capture can see.** Only a view that is visible on screen: the active view, or views
@@ -95,9 +109,11 @@ instead; the response carries counters only.
 
 | Tool | Description |
 |---|---|
-| `tekla_export_parts_file` | Stream matching objects to a jsonl/csv file: identity, bill-of-materials fields, and on request `solidAabb`, `startPoint`/`endPoint`, `contourPoints`, `coordSystem`, `cog`, `finish` and any `uda:NAME`. The usual filters plus `udaIsEmpty`; physical parts by default. Pages via `maxObjects` + `cursor` + `append`; `maxSeconds` stops a slow page between objects. |
+| `tekla_export_parts_file` | Stream matching objects to a jsonl/csv file: identity, bill-of-materials fields, and on request `solidAabb`, `startPoint`/`endPoint`, `contourPoints`, `coordSystem`, `cog`, `finish`, numbering-audit fields (`partPos`, `partPrefix`, `partStartNumber`, `assemblyPrefix`, `assemblyStartNumber`, `phase`, `ownerAssemblyGuid`, `ownerAssemblyId`, `mainPartGuid`, `parentAssemblyGuid`) and any `uda:NAME`. The usual filters plus `udaIsEmpty`; physical parts by default. Pages via `maxObjects` + `cursor` + `append`; `maxSeconds` stops a slow page between objects. |
 | `tekla_set_udas_from_file` | Apply UDA values to many objects from a GUID-keyed jsonl/csv file. `apply=false` by default; `overwriteNonEmpty=false` by default, so values a human already set are left alone (`skippedNonEmpty`). Pages via `maxObjects` + `cursor`. |
 | `tekla_export_reference_objects_file` | Same, for reference-model (IFC) objects: external GUID, entity, names, world AABB and placement, with `entityFilter` and per-row `aabbSource`/`placementSource` honesty. Same paging, including `maxSeconds`. |
+| `tekla_export_ifc` | Export the model, current selection, or explicit GUIDs to an IFC4 file (`.ifc`/`.ifczip`, Tekla 2022+; clean refusal on 2021) under `FilePathPolicy`. Returns `fileSizeBytes`, `sha256` and `modelHasUnsavedChanges`. |
+| `tekla_export_wireframe` | Export structural member centrelines to a node-merged wireframe JSON file (`nodeToleranceMm` spatial hash merge) under `FilePathPolicy`, returning node/member counts and file metadata. |
 
 > ⚠️ **`includeFaceAabb` is off by default.** Exact AABBs for reference objects come from an
 > internal, version-sensitive Tekla call. Running it across an IFC overlay on Tekla 2021 (model
@@ -166,12 +182,22 @@ Axis labels for the grid-based tools come from `tekla_list_grids` / `tekla_resol
 |---|---|
 | `tekla_create_beam` | Create a beam between two points, with optional Plane/Rotation/Depth or Position copied from an exemplar. |
 | `tekla_create_beams` | Create up to 200 beams in one structured batch. |
-| `tekla_create_column` | Create a vertical column at (x,y) from bottomZ to topZ. |
-| `tekla_create_plate` | Create a contour plate from 3+ points. |
-| `tekla_modify_part` | Edit properties/endpoints/Position, or copy Position from an exemplar. |
-| `tekla_modify_parts` | Batch form of the above — up to 200 parts in one call (whole-axis re-orientation); can also swap handles per item. After apply every written part is read back and compared with the request (`verification`: verified / mismatch / incomplete). |
+| `tekla_create_column` | Create a vertical column at (x,y) from bottomZ to topZ (optional position overrides / `matchPositionGuid`). |
+| `tekla_create_plate` | Create a contour plate from 3+ points (optional position overrides / `matchPositionGuid`, `chamfers`, `phase` and numbering series). |
+| `tekla_modify_part` | Edit properties/endpoints/Position/`phase`/numbering series, or copy Position from an exemplar. |
+| `tekla_modify_parts` | Batch form of the above — up to 200 parts in one call (whole-axis re-orientation, `phase`/numbering series); can also swap handles per item. After apply every written part is read back and compared with the request (`verification`: verified / mismatch / incomplete). |
+| `tekla_convert_reference_objects` | Bulk-convert IFC reference-model objects to native beams, columns, or plates using explicit mapping rules (`entity`/`nameContains`/`objectTypeContains`), computing centrelines and right-handed `rotationOffset`. |
+| `tekla_create_rebar_group` | Create a `RebarGroup` hosted by a concrete part (shape polygons, distribution `startPoint`/`endPoint`, spacings, cover offsets, optional hooks). |
+| `tekla_create_rebar_mesh` | Create a `RebarMesh` hosted by a concrete part (`polygon`, `longitudinalDistances`/`crossDistances`, sizes, cover, `meshType='polygon'|'rectangular'`; empty `catalogName` defaults to `'CUSTOM'`). |
+| `tekla_modify_rebars` | Batch-modify existing reinforcement objects (`grade`, `size`, `name`, `class`, cover, `spacings`, numbering series) by GUID. |
+| `tekla_list_fasteners` | List bolt groups and welds attached to explicit `partGuids` or the current UI selection (never scans the whole model). |
+| `tekla_create_bolt_group` | Create a `BoltArray` (`bolt=false` holes-only, `holeType='slotted'/'oversized'`, explicit `boltDistX`/`boltDistY`) with read-back. |
+| `tekla_modify_bolt_group` | Modify an existing `BoltArray`; replacing `boltDistX`/`boltDistY` clears all prior spacings before adding new ones. |
+| `tekla_create_weld` | Create a `Weld` (`shopWeld`, types/sizes/lengths/pitches, `aroundWeld`, `position`, `placement`) with read-back. |
+| `tekla_modify_weld` | Modify an existing `Weld` with read-back. |
 | `tekla_create_connection` | Create a system/custom Connection (primary, secondaries, UpVector, attributes file); `replaceExisting` swaps an occupied pair. |
-| `tekla_create_component` | Insert a plugin / custom / system component or single-part detail (`kind='detail'`, e.g. Base plate `1004` with `[object, point]`) with an ordered input list (objects, points, point pairs, polygons) and typed attributes. After apply each component is read back with its children — `childCount=0` (the component created nothing) is an error, not success. |
+| `tekla_create_component` | Insert a plugin / custom / system component or single-part detail (`kind='detail'`, e.g. Base plate `1004` with `[object, point]`) with an ordered input list (`object`, `object_group`, `point`, `two_points`, `polygon`) and typed attributes. After apply each component is read back with its children — `childCount=0` (the component created nothing) is an error, not success. |
+| `tekla_modify_component` | Modify `attributesFile`/parameters on an existing Component, Connection, or Detail by GUID, reporting `childCountBefore` and `childCountAfter`. |
 | `tekla_copy_connection` | Copy a Connection's exact name/number/orientation to new parts; `replaceExisting` swaps the node type. |
 | `tekla_modify_connections` | Re-orient existing connections (UpVector / auto-direction / attributes file) in bulk without deleting them. An explicit `upVector` switches the component to `AUTODIR_NA` unless a mode is named — under `BASIC` Tekla silently discards the vector. |
 | `tekla_swap_handles` | Swap start/end handles of matching parts (capped by `limit`). |
@@ -220,16 +246,18 @@ multi-user model; keep GUIDs.
 | Tool | Description |
 |---|---|
 | `tekla_get_drawing_status` | Check Drawing API connectivity and active-editor state. |
-| `tekla_get_active_drawing` | Return the currently open drawing, or `{ open: false, ... }` when the editor is closed. Drawing status counts the MCP writes not yet saved. |
-| `tekla_list_drawings` | Search drawing-list rows by key/type/mark/name/title/model GUID/status/flags/selection. |
+| `tekla_get_active_drawing` | Return the currently open drawing (optionally with drawing-level `udaNames`), or `{ open: false, ... }` when the editor is closed. Drawing status counts the MCP writes not yet saved. |
+| `tekla_list_drawings` | Search drawing-list rows by key/type/mark/name/title/model GUID/status/flags/selection/`activeOnly`; optional `udaNames` reads drawing-level UDAs. |
 | `tekla_get_selected_drawings` | Return rows selected in Tekla's Drawing List dialog. |
 | `tekla_get_drawing_summary` | Aggregate counts by type/status and issued/locked/ready/stale state, with explicit scan truncation. |
-| `tekla_find_drawing_issues` | QA heuristics for stale, issued-but-modified, ready-but-stale, and missing mark/name rows. |
+| `tekla_find_drawing_issues` | QA heuristics for stale, issued-but-modified, ready-but-stale, and missing mark/name rows (`limit`, `truncated`, `message`). |
 | `tekla_get_drawing_model_objects` | Return a bounded/paginated page of full model identifiers represented by a drawing. |
 | `tekla_get_drawing_sheet` | Read active-sheet width, height, origin and configured layout size/mode in paper millimetres. |
 | `tekla_list_drawing_views` | List active-drawing views with best-effort ID/ID2, paper frame (`frameMin`/`frameMax`), scale, restriction box, coordinate systems and label text. |
 | `tekla_list_drawing_objects` | Filter active-drawing objects by ID/index/type/view/model GUID/text/selection, with optional geometry and UDAs. Marks come with their content and the marked model object; `emptyMarksOnly` finds empty marks. |
 | `tekla_get_selected_drawing_objects` | Return the current drawing-editor selection. |
+| `tekla_transform_drawing_points` | Transform points between `model`, `view` and `sheet` coordinates for one active-drawing view. |
+| `tekla_get_drawing_view_bom` | View-local bill of materials (parts with phase, class, profile, material, `PART_POS`/`ASSEMBLY_POS`, `WEIGHT`/`WEIGHT_NET`/`AREA`, plus deduplicated bolts and welds) without scanning the model. |
 | `tekla_select_drawing_objects` | Select/highlight matching active-drawing objects (an immediate UI side effect, not a model mutation). |
 | `tekla_capture_drawing` | **Picture of the open drawing** as Tekla draws it — whole sheet, one view's frame (`viewId`) or a sheet region — returned as an image plus JSON (view frames and pixel boxes, pixel → sheet mm). Read-only: nothing is zoomed or selected. Use it to check dimensions, marks and labels after a drawing edit. See the note below. |
 
@@ -253,7 +281,7 @@ All state-changing tools in this table are **preview-by-default** (`apply=false`
 | `tekla_create_drawing` | Create one assembly, single-part, cast-unit, or GA drawing; editor must be closed. |
 | `tekla_create_drawings` | Batch-create up to 50 drawings; editor must be closed. |
 | `tekla_create_drawings_from_rule` | Run a saved Tekla AutoDrawing rule for up to 50 model GUIDs; editor must be closed. |
-| `tekla_modify_drawings` | Batch-edit name, titles, frozen/locked/master/ready flags. |
+| `tekla_modify_drawings` | Batch-edit name, titles, frozen/locked/master/ready flags, and drawing-level UDAs (`udaUpdates`, supports `activeOnly=true`). |
 | `tekla_delete_drawings` | Delete matched drawings; an active drawing cannot be deleted. |
 | `tekla_issue_drawings` | Issue matched drawings. |
 | `tekla_unissue_drawings` | Remove issued state from matched drawings. |
@@ -273,9 +301,12 @@ file names are passed to Tekla and resolved by the running environment.
 | `tekla_create_section_view` | Create a straight or curved section view and section mark from a source view; loads the attribute file after creation, both depths must be > 0. |
 | `tekla_create_detail_view` | Create a detail view and detail mark from a source view. |
 | `tekla_modify_drawing_view` | Edit a view's name, sheet origin/frame, scale, and rotations, or load a saved view attributes file (filters) keeping scale, restriction box and origin. |
+| `tekla_get_view_attributes` | Read a saved drawing view attribute set (`.vi`, `.vi.filter`, `.vi.npfilter`) from the model/firm/system folders (CP1251 outer encoding with embedded raw UTF-8 XML preserved). |
+| `tekla_save_view_attributes` | Write a `.vi` / `.vi.filter` / `.vi.npfilter` set under `<model>\attributes\`, warning on nested filter parentheses and refusing to overwrite an attribute name already loaded in the current session (suggesting `_v2`) unless `overwriteCached=true`. |
 | `tekla_delete_drawing_view` | Delete a view and its children. |
 | `tekla_create_drawing_objects` | Batch-create up to 200 structured annotations/graphics/dimensions/marks. |
-| `tekla_create_drawing_text` | Create text in a view or on the sheet. |
+| `tekla_create_drawing_text` | Create text in a view or on the sheet (`placing='fixed'|'free'`, 9-point `anchor`, `alignment`, font overrides). |
+| `tekla_create_drawing_table` | Create a bordered drawing table (lines + fixed anchored cell texts, up to 500 objects) in one preview/apply call. |
 | `tekla_create_drawing_line` | Create a line. |
 | `tekla_create_drawing_rectangle` | Create a rectangle. |
 | `tekla_create_drawing_circle` | Create a circle. |
@@ -292,7 +323,7 @@ file names are passed to Tekla and resolved by the running environment.
 | `tekla_create_section_mark` | Create a standalone section mark without a section view. |
 | `tekla_create_level_mark` | Create a level mark. |
 | `tekla_create_drawing_symbol` | Create a symbol from a Tekla `.sym` library. |
-| `tekla_modify_drawing_objects` | Batch-change text, relative position, visibility, or loaded attributes; on marks also insertion point, leader start and content. |
+| `tekla_modify_drawing_objects` | Batch-change text, `markName` (`SectionMark`/`DetailMark`), font overrides (`fontName`/`fontHeight`/`fontBold`/`fontItalic`), relative position, visibility, or loaded attributes (`MarkAttributes(related, file)` fallback on GA marks); on marks also insertion point, leader start, `contentText` (`\n` + `{{symbol:file@index}}`) and `contentElements`. |
 | `tekla_delete_drawing_objects` | Delete objects by best-effort ID/type/current editor selection. |
 | `tekla_merge_drawing_marks` | Merge compatible marks by best-effort IDs/current selection. |
 | `tekla_split_drawing_marks` | Split merged mark sets by best-effort IDs/current selection. |

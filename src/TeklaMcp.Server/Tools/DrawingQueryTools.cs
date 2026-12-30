@@ -22,10 +22,16 @@ public static class DrawingQueryTools
         model.GetDrawingStatus();
 
     [McpServerTool(Name = "tekla_get_active_drawing", ReadOnly = true, OpenWorld = false)]
-    [Description("Return the currently open drawing, or { open: false, message } when the drawing editor is closed.")]
-    public static object GetActiveDrawing(ITeklaModelService model)
+    [Description("Return the currently open drawing, or { open: false, message } when the drawing editor is closed. " +
+                 "Optionally pass udaNames to include drawing-level UDAs.")]
+    public static object GetActiveDrawing(
+        ITeklaModelService model,
+        [Description("Optional drawing-level UDA names, comma/semicolon separated, e.g. 'ru_shifr_dop;ru_list'.")]
+        string? udaNames = null)
     {
-        var status = model.GetDrawingStatus();
+        if (!DrawingSelectors.TryParseTokenList(udaNames, "udaNames", out var parsedUdas, out var udaError))
+            throw new McpException(udaError!);
+        var status = model.GetDrawingStatus(parsedUdas);
         if (!status.Connected)
             throw new McpException(status.Message ?? "Drawing API is not connected.");
         var active = status.ActiveDrawing;
@@ -41,7 +47,8 @@ public static class DrawingQueryTools
     [McpServerTool(Name = "tekla_list_drawings", ReadOnly = true, OpenWorld = false)]
     [Description("List/search the Tekla drawing list. Each result includes an opaque best-available " +
                  "key, session ID/ID2, type, mark/titles, source model GUID, status flags and dates. " +
-                 "If ID/ID2 are zero the fallback key may change after metadata edits; re-list.")]
+                 "If ID/ID2 are zero the fallback key may change after metadata edits; re-list. " +
+                 "Optionally pass udaNames to read drawing-level UDAs, or activeOnly=true for the open drawing.")]
     public static IReadOnlyList<DrawingInfo> ListDrawings(
         ITeklaModelService model,
         [Description("Exact opaque keys, comma/semicolon separated. Empty = no key filter.")] string? keyIn = null,
@@ -55,12 +62,14 @@ public static class DrawingQueryTools
         [Description("Filter locked state; omit for either.")] bool? isLocked = null,
         [Description("Filter ready-for-issue state; omit for either.")] bool? isReadyForIssue = null,
         [Description("Use drawings selected in the Drawing List dialog only.")] bool selectedOnly = false,
+        [Description("Match only the currently open drawing in the drawing editor.")] bool activeOnly = false,
+        [Description("Optional drawing-level UDA names to read, comma/semicolon separated.")] string? udaNames = null,
         [Description("Maximum rows (default 200, hard-capped by backend).")] int limit = 200) =>
         model.FindDrawings(
             DrawingToolHelpers.BuildDrawingQuery(
                 keyIn, type, markContains, nameContains, titleContains,
                 associatedModelGuid, upToDateStatusContains,
-                isIssued, isLocked, isReadyForIssue, selectedOnly),
+                isIssued, isLocked, isReadyForIssue, selectedOnly, activeOnly, udaNames),
             limit);
 
     [McpServerTool(Name = "tekla_get_selected_drawings", ReadOnly = true, OpenWorld = false)]
@@ -102,16 +111,25 @@ public static class DrawingQueryTools
 
     [McpServerTool(Name = "tekla_find_drawing_issues", ReadOnly = true, OpenWorld = false)]
     [Description("Run drawing-list QA heuristics: issued-but-modified, stale/check-needed, " +
-                 "missing mark/name and ready-for-issue drawings that are not up to date.")]
+                 "missing mark/name and ready-for-issue drawings that are not up to date. " +
+                 "Reports limit/truncated when more drawings exist than were checked.")]
     public static DrawingQaReport FindDrawingIssues(
         ITeklaModelService model,
         [Description("Maximum drawings to inspect (default 2000).")] int limit = 2000)
     {
-        var rows = model.FindDrawings(new DrawingQuery(), limit).ToList();
+        var safeLimit = Math.Max(0, Math.Min(limit, 9999));
+        var scanned = model.FindDrawings(new DrawingQuery(), safeLimit + 1);
+        var rows = scanned.Take(safeLimit).ToList();
+        var truncated = scanned.Count > safeLimit;
         var report = new DrawingQaReport
         {
+            Limit = safeLimit,
+            Truncated = truncated,
             CheckedCount = rows.Count,
             Backend = model.GetDrawingStatus().Backend,
+            Message = truncated
+                ? "Drawing QA scan reached limit=" + safeLimit + "; additional drawings were not checked."
+                : null,
         };
         AddIssue(report, rows.Where(d => d.IsIssuedButModified),
             "issued_but_modified", "Issued drawing has changed since issue.");
@@ -312,6 +330,59 @@ public static class DrawingQueryTools
         result.Image = null;
         return ModelVisualTools.Answer(image, result);
     }
+
+    [McpServerTool(Name = "tekla_transform_drawing_points", ReadOnly = true, OpenWorld = false)]
+    [Description("Transform points between 'model', 'view' and 'sheet' coordinate spaces for one " +
+                 "view on the ACTIVE drawing using the exact DisplayCoordinateSystem and view origin/scale.")]
+    public static DrawingPointTransformResult TransformDrawingPoints(
+        ITeklaModelService model,
+        [Description("Points 'x,y,z; x,y,z; ...' in fromSpace.")] string points,
+        [Description("Source coordinate space: model, view, or sheet.")] string fromSpace = "model",
+        [Description("Target coordinate space: model, view, or sheet.")] string toSpace = "view",
+        [Description("Target View ID from tekla_list_drawing_views.")] int? viewId = null,
+        [Description("Target View ID2.")] int? viewId2 = null,
+        [Description("Ephemeral view index fallback when viewId is omitted.")] int viewIndex = -1)
+    {
+        var from = (fromSpace ?? "").Trim().ToLowerInvariant();
+        var to = (toSpace ?? "").Trim().ToLowerInvariant();
+        if ((from != "model" && from != "view" && from != "sheet") ||
+            (to != "model" && to != "view" && to != "sheet"))
+            throw new McpException("fromSpace and toSpace must be 'model', 'view', or 'sheet'.");
+        var parsed = ToolHelpers.ParsePoints(points);
+        if (parsed.Count == 0)
+            throw new McpException("Provide at least one point as 'x,y,z'.");
+        return model.TransformDrawingPoints(new DrawingPointTransformRequest
+        {
+            ViewId = viewId,
+            ViewId2 = viewId2,
+            ViewIndex = viewIndex,
+            FromSpace = from,
+            ToSpace = to,
+            Points = parsed,
+        });
+    }
+
+    [McpServerTool(Name = "tekla_get_drawing_view_bom", ReadOnly = true, OpenWorld = false)]
+    [Description("Read a view-local bill of materials for one view on the ACTIVE drawing without " +
+                 "scanning the whole model: represented parts (phase, class, profile, material, " +
+                 "PART_POS/ASSEMBLY_POS, WEIGHT/WEIGHT_NET/AREA) plus deduplicated attached bolts and welds.")]
+    public static DrawingViewBomResult GetDrawingViewBom(
+        ITeklaModelService model,
+        [Description("Target View ID from tekla_list_drawing_views.")] int? viewId = null,
+        [Description("Target View ID2.")] int? viewId2 = null,
+        [Description("Ephemeral view index fallback when viewId is omitted.")] int viewIndex = -1,
+        [Description("Include attached bolt groups. Default true.")] bool includeBolts = true,
+        [Description("Include attached welds. Default true.")] bool includeWelds = true,
+        [Description("Maximum parts to return. Default 500.")] int limit = 500)
+        => model.GetDrawingViewBom(new DrawingViewBomRequest
+        {
+            ViewId = viewId,
+            ViewId2 = viewId2,
+            ViewIndex = viewIndex,
+            IncludeBolts = includeBolts,
+            IncludeWelds = includeWelds,
+            Limit = Math.Max(1, Math.Min(limit, 2000)),
+        });
 
     private static void Bump(IDictionary<string, int> dictionary, string value)
     {

@@ -32,13 +32,28 @@ internal static class ToolErrorFilter
         Func<Exception, string>? connectionDiagnoser = null) =>
         async (context, cancellationToken) =>
         {
+            var tool = context.Params?.Name ?? "(unknown tool)";
+            var isWrite = ToolRegistration.IsWriteTool(tool);
+            if (!OperationTracker.TryBegin(tool, isWrite, out var activeOp, out var blocking))
+            {
+                var busyMsg =
+                    $"Server busy: write tool '{blocking!.ToolName}' started at " +
+                    $"{blocking.StartedUtc:yyyy-MM-dd HH:mm:ss}Z is still running" +
+                    (string.IsNullOrEmpty(blocking.SessionLabel) ? "" : $" (session '{blocking.SessionLabel}')") +
+                    ". Wait for it to finish before starting another write.";
+                Console.Error.WriteLine($"[tool] {tool} rejected (busy): {busyMsg}");
+                return new CallToolResult
+                {
+                    IsError = true,
+                    Content = new List<ContentBlock> { new TextContentBlock { Text = busyMsg } },
+                };
+            }
             try
             {
                 return await next(context, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not McpException && ex is not OperationCanceledException)
             {
-                var tool = context.Params?.Name ?? "(unknown tool)";
                 var message = Describe(ex, connectionDiagnoser);
                 Console.Error.WriteLine($"[tool] {tool} failed: {message}"); // stderr: stdout is the protocol
                 return new CallToolResult
@@ -49,6 +64,10 @@ internal static class ToolErrorFilter
                         new TextContentBlock { Text = $"An error occurred invoking '{tool}': {message}" },
                     },
                 };
+            }
+            finally
+            {
+                OperationTracker.End(activeOp);
             }
         };
 

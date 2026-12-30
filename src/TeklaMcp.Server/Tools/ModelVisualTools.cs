@@ -179,13 +179,14 @@ public static class ModelVisualTools
     [Description(
         "SCREENSHOT of a LIVE Tekla model view — exactly what Tekla renders (real profiles, bolts, welds, cuts, " +
         "reference models, class colours) — returned as an image you can look at, plus JSON (view, camera, legend). " +
-        "Default (no guids, no direction): captures the ACTIVE view as it is, without touching it. With guids or " +
-        "useSelection it zooms to those objects, colours them red and makes everything else semi-transparent " +
-        "(zoom/highlight/ghostOthers); labels=true also draws their numbers in the view (active view only; legend " +
-        "maps number -> guid). direction rotates a 3D view, same values as tekla_render_schematic's view. These " +
-        "change the USER'S screen for about a second: restore=true (default) puts camera and colours back right " +
-        "after the capture; restore=false leaves the view zoomed/highlighted so you can show the user what you mean " +
-        "— tell them when you do. Only a view visible on screen can be captured (the active view, or tiled views): " +
+        "Default (no guids, no direction): captures the ACTIVE view as it is, without touching it. With guids, ids, " +
+        "externalGuids (IFC GlobalId) or useSelection it zooms to those objects, colours them red and makes everything " +
+        "else semi-transparent (zoom/highlight/ghostOthers); labels=true also draws their numbers in the view (active " +
+        "view only; legend maps number -> guid). direction rotates a 3D view, same values as tekla_render_schematic's " +
+        "view. Pass activate=true to bring a covered/inactive open view to the front before capturing (Tekla 2024+). " +
+        "These change the USER'S screen for about a second: restore=true (default) puts active view, camera and colours " +
+        "back right after the capture; restore=false leaves the view zoomed/highlighted so you can show the user what " +
+        "you mean — tell them when you do. Without activate=true, only a view visible on screen can be captured: " +
         "a view hidden behind another view, a minimized Tekla or no open view fails with the list of open views — " +
         "ask the user to bring the view forward. Only Tekla's own view window is captured, never other windows. The " +
         "picture carries no GUIDs: highlight what you need to identify, or use tekla_render_schematic for a numbered " +
@@ -195,24 +196,36 @@ public static class ModelVisualTools
         ITeklaModelService model,
         [Description("Tekla view name, e.g. '3D'. Default: the active view.")] string? viewName = null,
         [Description("Target GUIDs, comma/semicolon/newline separated.")] string? guids = null,
+        [Description("Target integer model IDs (e.g. reference-model objects), comma/semicolon/newline separated.")] string? ids = null,
+        [Description("Target IFC GlobalIds across reference models, comma/semicolon/newline separated.")] string? externalGuids = null,
         [Description("Targets = the current Tekla UI selection.")] bool useSelection = false,
+        [Description("Bring a covered/inactive open view forward before capturing (Tekla 2024+); restored when restore=true.")] bool activate = false,
         [Description("Zoom to the targets. Default true.")] bool zoom = true,
         [Description("Colour the targets red. Default true.")] bool highlight = true,
         [Description("With highlight: make everything else semi-transparent. Default true.")] bool ghostOthers = true,
         [Description("Rotate a 3D view first: iso | top | front | back | left | right | bottom | iso_sw | iso_ne | iso_nw | 'dx,dy,dz'.")]
         string? direction = null,
         [Description("Draw target numbers in the view (active view only; experimental). Default false.")] bool labels = false,
-        [Description("Restore camera and colours after the capture. Default true.")] bool restore = true,
+        [Description("Restore active view, camera and colours after the capture. Default true.")] bool restore = true,
         [Description("Maximum picture width in px. Default 1280.")] int maxWidth = 1280,
         [Description("Maximum picture height in px. Default 1024.")] int maxHeight = 1024,
         [Description("jpeg (default) | png.")] string format = "jpeg")
     {
-        ServerMode.ThrowIfReadOnly("tekla_capture_view (it can zoom, rotate and highlight the user's Tekla view)");
+        ServerMode.ThrowIfReadOnly("tekla_capture_view (it can zoom, rotate, activate and highlight the user's Tekla view)");
+        if (!DrawingSelectors.TryParseTokenList(guids, "guids", out var parsedGuids, out var guidError))
+            throw new McpException(guidError!);
+        if (!DrawingSelectors.TryParseInts(ids, "ids", out var parsedIds, out var idError))
+            throw new McpException(idError!);
+        if (!DrawingSelectors.TryParseTokenList(externalGuids, "externalGuids", out var parsedExternalGuids, out var extError))
+            throw new McpException(extError!);
         var result = model.CaptureView(new ViewCaptureRequest
         {
             ViewName = viewName,
-            Guids = ToolHelpers.ParseList(guids),
+            Guids = parsedGuids,
+            Ids = parsedIds,
+            ExternalGuids = parsedExternalGuids,
             UseSelection = useSelection,
+            Activate = activate,
             Zoom = zoom,
             Highlight = highlight,
             GhostOthers = ghostOthers,

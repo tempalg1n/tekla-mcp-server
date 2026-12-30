@@ -65,15 +65,17 @@ public static class ModelConnectionTools
         [Description("Scope to the current Tekla UI selection. Default false.")] bool useSelection = false,
         [Description("Only keep components whose exact API name contains this substring.")] string? connectionNameContains = null,
         [Description("Only keep components with this Tekla number (-1 = custom components).")] int? number = null,
-        [Description("Bounding-box minimum 'x,y,z' (mm). Parts whose CENTER falls outside are skipped.")] string? bboxMin = null,
+        [Description("Bounding-box minimum 'x,y,z' (mm). Uses native GetObjectsByBoundingBox lookup before CenterInBox.")] string? bboxMin = null,
         [Description("Bounding-box maximum 'x,y,z' (mm).")] string? bboxMax = null,
+        [Description("Optional exact Tekla phase number.")] int? phase = null,
         [Description("How many parts to scan at most. Default 500.")] int partLimit = 500,
         [Description("How many components to return. Default 200; the byName counts cover them all.")] int limit = 200)
     {
         var parts = model.FindObjects(
             ToolHelpers.BuildQuery(
                 type, @class, profile, material, partNameContains,
-                guidIn: guidIn, useSelection: useSelection),
+                guidIn: guidIn, useSelection: useSelection,
+                bboxMin: bboxMin, bboxMax: bboxMax, phase: phase),
             partLimit);
 
         var min = ToolHelpers.ParsePoint(bboxMin);
@@ -317,7 +319,7 @@ public static class ModelConnectionTools
     public static WriteResult CreateComponent(
         ITeklaModelService model,
         [Description("Plugin / custom component/detail name (system components/details: may be empty when number > 0).")] string name,
-        [Description("Ordered input items: object / point / two_points / polygon. kind=detail requires one object + one point.")] IReadOnlyList<ComponentInputSpec> inputs,
+        [Description("Ordered input items: object / object_group / point / two_points / polygon. kind=detail requires one object + one point.")] IReadOnlyList<ComponentInputSpec> inputs,
         [Description("plugin (default), custom, system, or detail (system/custom Detail on one part + point).")] string? kind = null,
         [Description("kind=system or kind=detail: the system component/detail number (e.g. 1004).")] int? number = null,
         [Description("Saved attributes file to load first (as in the component dialog).")] string? attributesFile = null,
@@ -339,4 +341,29 @@ public static class ModelConnectionTools
             throw new ModelContextProtocol.McpException("Invalid component spec: " + string.Join(" ", errors));
         return ToolHelpers.Write(model, expectedModelPath, () => model.CreateComponents(new[] { spec }, apply));
     }
+
+    [McpServerTool(Name = "tekla_get_component", ReadOnly = true, OpenWorld = false)]
+    [Description("Inspect an existing Component, Connection, or Detail by GUID: identity, primary/secondary " +
+                 "inputs (for Connection/Detail), requested attributes, and paged children (issue #25 §1).")]
+    public static ComponentInspectResult GetComponent(
+        ITeklaModelService model,
+        [Description("Component/Connection/Detail GUID.")] string guid,
+        [Description("Optional comma/semicolon separated attribute names to read.")] string? attributeNames = null,
+        [Description("Zero-based child offset. Default 0.")] int childOffset = 0,
+        [Description("Maximum children to return (max 500). Default 100.")] int childLimit = 100)
+        => model.InspectComponent(guid, ToolHelpers.ParseList(attributeNames), childOffset, childLimit);
+
+    [McpServerTool(Name = "tekla_modify_component", ReadOnly = false, Destructive = true, Idempotent = true, OpenWorld = false)]
+    [Description("Modify parameters/attributesFile on an existing Component, Connection, or Detail by GUID. " +
+                 "Reports childCountBefore and childCountAfter as observed evidence (Open API does not expose " +
+                 "a universal Run-success signal). Preview unless apply=true (issue #25 §1).")]
+    public static ComponentModifyResult ModifyComponent(
+        ITeklaModelService model,
+        [Description("Component/Connection/Detail GUID.")] string guid,
+        [Description("Optional saved attributes file to load first.")] string? attributesFile = null,
+        [Description("Optional attribute overrides: {name, value, type}.")] IReadOnlyList<ComponentAttributeSpec>? attributes = null,
+        [Description("Set true to commit. Default false = preview.")] bool apply = false,
+        [Description(ToolHelpers.ExpectedModelPathDescription)] string? expectedModelPath = null)
+        => ToolHelpers.Write(model, expectedModelPath, () =>
+            model.ModifyComponent(guid, attributesFile, attributes, apply));
 }

@@ -52,4 +52,24 @@ public sealed class PartModification
     [Description("Optional source part GUID whose complete Position is copied first; explicit " +
                  "Position fields then override it.")]
     public string? MatchPositionGuid { get; set; }
+
+    /// <summary>New Tekla phase number, or null to keep (issue #60 A6).</summary>
+    [Description("New Tekla phase number, or null to keep.")]
+    public int? Phase { get; set; }
+
+    /// <summary>New part numbering prefix, or null to keep (issue #60 A6).</summary>
+    [Description("New part numbering prefix, or null to keep.")]
+    public string? PartPrefix { get; set; }
+
+    /// <summary>New part numbering start number, or null to keep (issue #60 A6).</summary>
+    [Description("New part numbering start number, or null to keep.")]
+    public int? PartStartNumber { get; set; }
+
+    /// <summary>New assembly numbering prefix, or null to keep (issue #60 A6).</summary>
+    [Description("New assembly numbering prefix, or null to keep.")]
+    public string? AssemblyPrefix { get; set; }
+
+    /// <summary>New assembly numbering start number, or null to keep (issue #60 A6).</summary>
+    [Description("New assembly numbering start number, or null to keep.")]
+    public int? AssemblyStartNumber { get; set; }
 }

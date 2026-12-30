@@ -28,6 +28,26 @@ public enum ExportFieldKind
     CoordSystem,
     /// <summary>Centre of gravity (COG_X/COG_Y/COG_Z report properties), global mm.</summary>
     Cog,
+    /// <summary>Reported PART_POS mark (issue #25 §2).</summary>
+    PartPos,
+    /// <summary>Native PartNumber.Prefix (issue #25 §2).</summary>
+    PartPrefix,
+    /// <summary>Native PartNumber.StartNumber (issue #25 §2).</summary>
+    PartStartNumber,
+    /// <summary>Native AssemblyNumber.Prefix (issue #25 §2).</summary>
+    AssemblyPrefix,
+    /// <summary>Native AssemblyNumber.StartNumber (issue #25 §2).</summary>
+    AssemblyStartNumber,
+    /// <summary>Native PhaseNumber from GetPhase() (issue #25 §2).</summary>
+    Phase,
+    /// <summary>Direct owner assembly GUID (issue #25 §2).</summary>
+    OwnerAssemblyGuid,
+    /// <summary>Direct owner assembly integer ID (issue #25 §2).</summary>
+    OwnerAssemblyId,
+    /// <summary>Main part GUID of the owner assembly (issue #25 §2).</summary>
+    MainPartGuid,
+    /// <summary>Direct parent assembly GUID above the owner assembly (issue #25 §2).</summary>
+    ParentAssemblyGuid,
     Uda,
 }
 
@@ -74,6 +94,18 @@ public sealed class ExportFieldSet
         NeedsContour = fields.Any(f => f.Kind == ExportFieldKind.ContourPoints);
         NeedsEndPoints = fields.Any(f =>
             f.Kind == ExportFieldKind.StartPoint || f.Kind == ExportFieldKind.EndPoint);
+        NeedsPartPos = fields.Any(f => f.Kind == ExportFieldKind.PartPos);
+        NeedsNumberingSeries = fields.Any(f =>
+            f.Kind == ExportFieldKind.PartPrefix ||
+            f.Kind == ExportFieldKind.PartStartNumber ||
+            f.Kind == ExportFieldKind.AssemblyPrefix ||
+            f.Kind == ExportFieldKind.AssemblyStartNumber);
+        NeedsPhase = fields.Any(f => f.Kind == ExportFieldKind.Phase);
+        NeedsAssemblyHierarchy = fields.Any(f =>
+            f.Kind == ExportFieldKind.OwnerAssemblyGuid ||
+            f.Kind == ExportFieldKind.OwnerAssemblyId ||
+            f.Kind == ExportFieldKind.MainPartGuid ||
+            f.Kind == ExportFieldKind.ParentAssemblyGuid);
     }
 
     public IReadOnlyList<ExportField> Fields { get; }
@@ -84,6 +116,10 @@ public sealed class ExportFieldSet
     public bool NeedsCoordSystem { get; }
     public bool NeedsContour { get; }
     public bool NeedsEndPoints { get; }
+    public bool NeedsPartPos { get; }
+    public bool NeedsNumberingSeries { get; }
+    public bool NeedsPhase { get; }
+    public bool NeedsAssemblyHierarchy { get; }
 
     /// <summary>Canonical field names, in file order.</summary>
     public IReadOnlyList<string> Names => Fields.Select(f => f.Name).ToList();
@@ -119,6 +155,16 @@ public static class ExportFields
             ["contourPoints"] = ExportFieldKind.ContourPoints,
             ["coordSystem"] = ExportFieldKind.CoordSystem,
             ["cog"] = ExportFieldKind.Cog,
+            ["partPos"] = ExportFieldKind.PartPos,
+            ["partPrefix"] = ExportFieldKind.PartPrefix,
+            ["partStartNumber"] = ExportFieldKind.PartStartNumber,
+            ["assemblyPrefix"] = ExportFieldKind.AssemblyPrefix,
+            ["assemblyStartNumber"] = ExportFieldKind.AssemblyStartNumber,
+            ["phase"] = ExportFieldKind.Phase,
+            ["ownerAssemblyGuid"] = ExportFieldKind.OwnerAssemblyGuid,
+            ["ownerAssemblyId"] = ExportFieldKind.OwnerAssemblyId,
+            ["mainPartGuid"] = ExportFieldKind.MainPartGuid,
+            ["parentAssemblyGuid"] = ExportFieldKind.ParentAssemblyGuid,
         };
 
     /// <summary>Canonical spelling of every non-UDA field, for error messages and docs.</summary>
@@ -127,6 +173,8 @@ public static class ExportFields
         "guid", "id", "type", "name", "class", "profile", "material", "assemblyPos",
         "lengthMm", "weightKg", "finish", "solidAabb", "startPoint", "endPoint",
         "contourPoints", "coordSystem", "cog",
+        "partPos", "partPrefix", "partStartNumber", "assemblyPrefix", "assemblyStartNumber",
+        "phase", "ownerAssemblyGuid", "ownerAssemblyId", "mainPartGuid", "parentAssemblyGuid",
     };
 
     /// <summary>

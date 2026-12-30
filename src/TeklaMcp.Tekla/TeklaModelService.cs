@@ -157,13 +157,23 @@ public sealed partial class TeklaModelService : ITeklaModelService
         {
             ConnectModel(out var info); // reconnects after a Tekla restart, like every other tool
             var open = ModelPaths.IsOpenModel(info.ModelName, info.ModelPath);
+            string? fingerprint = null, lastSavedUtc = null;
+            long? dbSizeBytes = null;
+            if (open)
+                ModelPaths.TryReadModelFingerprint(
+                    info.ModelPath, info.ModelName, out fingerprint, out lastSavedUtc, out dbSizeBytes);
             return new ConnectionInfo
             {
                 Connected = true,
+                ApiConnected = true,
                 ModelOpen = open,
+                ModelReady = open,
                 Backend = BackendName,
                 ModelName = info.ModelName ?? "",
                 ModelPath = info.ModelPath ?? "",
+                ModelLastSavedUtc = lastSavedUtc,
+                ModelDbSizeBytes = dbSizeBytes,
+                ModelFingerprint = fingerprint,
                 Message = open ? null : ModelPaths.NoOpenModelMessage(info.ModelName, info.ModelPath),
                 LastReconnect = TeklaRemotingChannel.LastReconnect,
             };
@@ -328,7 +338,10 @@ public sealed partial class TeklaModelService : ITeklaModelService
         string.IsNullOrWhiteSpace(q.Material) &&
         string.IsNullOrWhiteSpace(q.NameContains) &&
         string.IsNullOrWhiteSpace(q.UdaName) &&
-        string.IsNullOrWhiteSpace(q.AttributeName);
+        string.IsNullOrWhiteSpace(q.AttributeName) &&
+        q.BboxMin == null &&
+        q.BboxMax == null &&
+        !q.Phase.HasValue;
 
     public IReadOnlyList<ModelObjectInfo> GetAllObjects(int? limit = null)
     {
@@ -544,32 +557,35 @@ public sealed partial class TeklaModelService : ITeklaModelService
         try
         {
             var model = GetConnectedModel();
-            var toSelect = new ArrayList();
-            var preview = new List<ModelObjectInfo>();
-
-            foreach (var mo in EnumerateSource(model, query))
+            return InGlobalWorkPlane(model, () =>
             {
-                var info = MapBasic(mo);
-                if (info is null || !Matches(info, query) || !MatchesUda(mo, query)) continue;
+                var toSelect = new ArrayList();
+                var preview = new List<ModelObjectInfo>();
 
-                toSelect.Add(mo);
-                if (preview.Count < 20)
+                foreach (var mo in EnumerateSource(model, query))
                 {
-                    Enrich(mo, info, includeSolid: true);
-                    preview.Add(info);
+                    var info = MapBasic(mo);
+                    if (info is null || !Matches(info, query) || !MatchesUda(mo, query)) continue;
+
+                    toSelect.Add(mo);
+                    if (preview.Count < 20)
+                    {
+                        Enrich(mo, info, includeSolid: true);
+                        preview.Add(info);
+                    }
+                    if (limit is int n && n > 0 && toSelect.Count >= n) break;
                 }
-                if (limit is int n && n > 0 && toSelect.Count >= n) break;
-            }
 
-            var uiSelector = new TSMUI.ModelObjectSelector();
-            uiSelector.Select(toSelect);
+                var uiSelector = new TSMUI.ModelObjectSelector();
+                uiSelector.Select(toSelect);
 
-            return new SelectionResult
-            {
-                SelectedCount = toSelect.Count,
-                Preview = preview,
-                Backend = BackendName,
-            };
+                return new SelectionResult
+                {
+                    SelectedCount = toSelect.Count,
+                    Preview = preview,
+                    Backend = BackendName,
+                };
+            });
         }
         catch
         {
@@ -1155,10 +1171,7 @@ public sealed partial class TeklaModelService : ITeklaModelService
         try
         {
             var model = GetConnectedModel();
-            var wph = model.GetWorkPlaneHandler();
-            var previous = wph.GetCurrentTransformationPlane();
-            wph.SetCurrentTransformationPlane(new TSM.TransformationPlane()); // global
-            try
+            return InGlobalWorkPlane(model, () =>
             {
                 foreach (var spec in specs)
                 {
@@ -1171,7 +1184,9 @@ public sealed partial class TeklaModelService : ITeklaModelService
                         // Counted right after the insert: anything failing below must not make
                         // an object that IS in the model look uncreated.
                         result.CreatedCount++;
-                        created.SetUserProperty("MCP_ORIGIN", "mcp:create");
+                        if (spec.Phase.HasValue && !created.SetPhase(new TSM.Phase(spec.Phase.Value)))
+                            result.Errors.Add("SetPhase(" + spec.Phase.Value + ") returned false for created object (phase " + spec.Phase.Value + " may not exist in the model — only existing phases can be assigned).");
+                        created.SetUserProperty("MCP_ORIGIN", OperationTracker.FormatOrigin("mcp:create"));
                         var info = Map(created);
                         if (info != null)
                         {
@@ -1185,17 +1200,16 @@ public sealed partial class TeklaModelService : ITeklaModelService
                         result.Errors.Add(ErrorText.Flatten(exItem));
                     }
                 }
-                model.CommitChanges();
-                progress.Complete();
-            }
-            finally { wph.SetCurrentTransformationPlane(previous); }
+                ModelWriteGuard.CommitChecked(() => model.CommitChanges(), progress, result.Operation);
+                return Stamp(result, progress);
+            }, onRestoreFailed: msg => result.Message = AppendMessage(result.Message, msg));
         }
         catch (Exception ex)
         {
             progress.Fail(ex);
-            result.Message = ErrorText.Flatten(ex);
+            result.Message = AppendMessage(result.Message, ErrorText.Flatten(ex));
+            return Stamp(result, progress);
         }
-        return Stamp(result, progress);
     }
 
     public WriteResult ModifyParts(IReadOnlyList<PartModification> modifications, bool apply)
@@ -1207,40 +1221,36 @@ public sealed partial class TeklaModelService : ITeklaModelService
         try
         {
             var model = GetConnectedModel();
-
-            if (!apply)
+            return InGlobalWorkPlane(model, () =>
             {
-                var found = 0;
-                foreach (var mod in modifications)
+                if (!apply)
                 {
-                    result.PlannedCount++;
-                    var moPrev = TrySelectObjectByGuid(model, mod.Guid);
-                    if (moPrev is null) { result.Errors.Add("Not found: " + mod.Guid); continue; }
-                    PartPosition? matchedPos = null;
-                    if (!string.IsNullOrWhiteSpace(mod.MatchPositionGuid))
+                    var found = 0;
+                    foreach (var mod in modifications)
                     {
-                        var sourcePart = TrySelectObjectByGuid(model, mod.MatchPositionGuid!) as TSM.Part;
-                        if (sourcePart == null)
+                        result.PlannedCount++;
+                        var moPrev = TrySelectObjectByGuid(model, mod.Guid);
+                        if (moPrev is null) { result.Errors.Add("Not found: " + mod.Guid); continue; }
+                        PartPosition? matchedPos = null;
+                        if (!string.IsNullOrWhiteSpace(mod.MatchPositionGuid))
                         {
-                            result.Errors.Add("Position source part not found: " + mod.MatchPositionGuid);
-                            continue;
+                            var sourcePart = TrySelectObjectByGuid(model, mod.MatchPositionGuid!) as TSM.Part;
+                            if (sourcePart == null)
+                            {
+                                result.Errors.Add("Position source part not found: " + mod.MatchPositionGuid);
+                                continue;
+                            }
+                            matchedPos = Map(sourcePart)?.Position;
                         }
-                        matchedPos = Map(sourcePart)?.Position;
+                        found++;
+                        if (result.Preview.Count >= 20) continue;
+                        var info = Map(moPrev);
+                        if (info != null) result.Preview.Add(PartWriteCheck.ApplyPreview(info, mod, matchedPos));
                     }
-                    found++;
-                    if (result.Preview.Count >= 20) continue;
-                    var info = Map(moPrev);
-                    if (info != null) result.Preview.Add(PartWriteCheck.ApplyPreview(info, mod, matchedPos));
+                    SetPreviewCoverage(result, found);
+                    return Stamp(result, progress);
                 }
-                SetPreviewCoverage(result, found);
-                return Stamp(result, progress);
-            }
 
-            var wph = model.GetWorkPlaneHandler();
-            var previous = wph.GetCurrentTransformationPlane();
-            wph.SetCurrentTransformationPlane(new TSM.TransformationPlane()); // global
-            try
-            {
                 var written = new List<WrittenPart>();
                 foreach (var mod in modifications)
                 {
@@ -1260,6 +1270,10 @@ public sealed partial class TeklaModelService : ITeklaModelService
                             if (!string.IsNullOrWhiteSpace(mod.Material)) part.Material.MaterialString = mod.Material;
                             if (!string.IsNullOrWhiteSpace(mod.Class)) part.Class = mod.Class;
                             if (!string.IsNullOrWhiteSpace(mod.Name)) part.Name = mod.Name;
+                            if (!string.IsNullOrWhiteSpace(mod.PartPrefix)) part.PartNumber.Prefix = mod.PartPrefix!.Trim();
+                            if (mod.PartStartNumber.HasValue) part.PartNumber.StartNumber = mod.PartStartNumber.Value;
+                            if (!string.IsNullOrWhiteSpace(mod.AssemblyPrefix)) part.AssemblyNumber.Prefix = mod.AssemblyPrefix!.Trim();
+                            if (mod.AssemblyStartNumber.HasValue) part.AssemblyNumber.StartNumber = mod.AssemblyStartNumber.Value;
                             ApplyMatchedAndExplicitPosition(
                                 model, part, mod.MatchPositionGuid, mod.Position);
                         }
@@ -1282,6 +1296,9 @@ public sealed partial class TeklaModelService : ITeklaModelService
                         if (!mo.Modify())
                             throw new InvalidOperationException(
                                 "Tekla rejected Modify() for " + mod.Guid + " — the geometry/properties were not changed.");
+                        if (mod.Phase.HasValue && !mo.SetPhase(new TSM.Phase(mod.Phase.Value)))
+                            throw new InvalidOperationException(
+                                "Tekla rejected SetPhase(" + mod.Phase.Value + ") for " + mod.Guid + " (phase " + mod.Phase.Value + " may not exist in the model — only existing phases can be assigned).");
                         result.ModifiedCount++;
                         written.Add(new WrittenPart
                         {
@@ -1297,8 +1314,7 @@ public sealed partial class TeklaModelService : ITeklaModelService
                         result.Errors.Add(ErrorText.Flatten(exItem));
                     }
                 }
-                model.CommitChanges();
-                progress.Complete();
+                ModelWriteGuard.CommitChecked(() => model.CommitChanges(), progress, result.Operation);
 
                 // Report what the DATABASE holds, not the object we just wrote to. Tekla
                 // canonicalizes Position on commit — TOP+180° comes back as BELOW+0°, LEFT
@@ -1314,7 +1330,11 @@ public sealed partial class TeklaModelService : ITeklaModelService
                     try
                     {
                         var fresh = string.IsNullOrWhiteSpace(part.Guid) ? null : TrySelectObjectByGuid(model, part.Guid);
-                        stored = fresh is null ? null : MapBasic(fresh);
+                        if (fresh != null)
+                        {
+                            stored = MapBasic(fresh);
+                            if (stored != null) Enrich(fresh, stored, includeSolid: false);
+                        }
                         if (fresh != null && result.Preview.Count < 20)
                         {
                             var info = Map(fresh);
@@ -1330,15 +1350,15 @@ public sealed partial class TeklaModelService : ITeklaModelService
                 result.Verification = check.Build();
                 result.Errors.AddRange(check.Errors);
                 SetPreviewCoverage(result, written.Count);
-            }
-            finally { wph.SetCurrentTransformationPlane(previous); }
+                return Stamp(result, progress);
+            }, onRestoreFailed: msg => result.Message = AppendMessage(result.Message, msg));
         }
         catch (Exception ex)
         {
             progress.Fail(ex);
-            result.Message = ErrorText.Flatten(ex);
+            result.Message = AppendMessage(result.Message, ErrorText.Flatten(ex));
+            return Stamp(result, progress);
         }
-        return Stamp(result, progress);
     }
 
     private sealed class WrittenPart
@@ -1362,63 +1382,69 @@ public sealed partial class TeklaModelService : ITeklaModelService
         try
         {
             var model = GetConnectedModel();
-            var matched = new List<TSM.ModelObject>();
-            foreach (var mo in EnumerateSource(model, query))
+            return InGlobalWorkPlane(model, () =>
             {
-                var info = MapBasic(mo);
-                if (info is null || !Matches(info, query) || !MatchesUda(mo, query)) continue;
-                matched.Add(mo);
-                if (result.Preview.Count < 20)
+                var matched = new List<TSM.ModelObject>();
+                foreach (var mo in EnumerateSource(model, query))
                 {
-                    Enrich(mo, info, includeSolid: true);
-                    result.Preview.Add(info);
+                    var info = MapBasic(mo);
+                    if (info is null || !Matches(info, query) || !MatchesUda(mo, query)) continue;
+                    matched.Add(mo);
+                    if (result.Preview.Count < 20)
+                    {
+                        Enrich(mo, info, includeSolid: true);
+                        result.Preview.Add(info);
+                    }
+                    if (limit is int n && n > 0 && matched.Count >= n) break;
                 }
-                if (limit is int n && n > 0 && matched.Count >= n) break;
-            }
 
-            result.PlannedCount = matched.Count;
-            SetPreviewCoverage(result, matched.Count);
-            if (!apply) return Stamp(result, progress);
+                result.PlannedCount = matched.Count;
+                SetPreviewCoverage(result, matched.Count);
+                if (!apply) return Stamp(result, progress);
 
-            foreach (var mo in matched)
-            {
-                try
+                foreach (var mo in matched)
                 {
-                    progress.BeginWrite();
-                    if (mo.Delete()) result.DeletedCount++;
-                    else result.Errors.Add("Tekla refused to delete " + ModelGuid(mo) + " (" + mo.GetType().Name + ").");
+                    try
+                    {
+                        progress.BeginWrite();
+                        if (mo.Delete()) result.DeletedCount++;
+                        else result.Errors.Add("Tekla refused to delete " + ModelGuid(mo) + " (" + mo.GetType().Name + ").");
+                    }
+                    catch (Exception exItem)
+                    {
+                        progress.ItemFailed(exItem);
+                        result.Errors.Add(ErrorText.Flatten(exItem));
+                    }
                 }
-                catch (Exception exItem)
-                {
-                    progress.ItemFailed(exItem);
-                    result.Errors.Add(ErrorText.Flatten(exItem));
-                }
-            }
-            model.CommitChanges();
-            progress.Complete();
+                ModelWriteGuard.CommitChecked(() => model.CommitChanges(), progress, result.Operation);
+                return Stamp(result, progress);
+            }, onRestoreFailed: msg => result.Message = AppendMessage(result.Message, msg));
         }
         catch (Exception ex)
         {
             progress.Fail(ex);
-            result.Message = ErrorText.Flatten(ex);
+            result.Message = AppendMessage(result.Message, ErrorText.Flatten(ex));
+            return Stamp(result, progress);
         }
-        return Stamp(result, progress);
     }
 
     public IReadOnlyList<ComponentInfo> GetConnections(string partGuid, bool includeChildren = true)
     {
         var result = new List<ComponentInfo>();
         var model = GetConnectedModel();
-        var part = TrySelectObjectByGuid(model, partGuid) as TSM.Part;
-        if (part == null) return result;
-
-        var components = part.GetComponents();
-        while (components.MoveNext())
+        return InGlobalWorkPlane(model, () =>
         {
-            if (components.Current is TSM.BaseComponent component)
-                result.Add(MapComponent(component, includeChildren));
-        }
-        return result;
+            var part = TrySelectObjectByGuid(model, partGuid) as TSM.Part;
+            if (part == null) return (IReadOnlyList<ComponentInfo>)result;
+
+            var components = part.GetComponents();
+            while (components.MoveNext())
+            {
+                if (components.Current is TSM.BaseComponent component)
+                    result.Add(MapComponent(component, includeChildren));
+            }
+            return result;
+        });
     }
 
     public void ReadConnectionChildren(IReadOnlyList<ComponentInfo> components)
@@ -1459,140 +1485,145 @@ public sealed partial class TeklaModelService : ITeklaModelService
         try
         {
             var model = GetConnectedModel();
-
-            // A geometry CommitChanges before component insertion closes the common workflow
-            // race where freshly-created primary/secondary parts are not selectable yet.
-            if (apply) model.CommitChanges();
-
-            var plannedReplacements = 0;
-            foreach (var spec in specs)
+            return InGlobalWorkPlane(model, () =>
             {
-                result.PlannedCount++;
-                try
+                // A geometry CommitChanges before component insertion closes the common workflow
+                // race where freshly-created primary/secondary parts are not selectable yet.
+                if (apply && !model.CommitChanges())
+                    throw new InvalidOperationException("Tekla returned false from Model.CommitChanges() before inserting connections.");
+
+                var plannedReplacements = 0;
+                foreach (var spec in specs)
                 {
-                    var primary = TrySelectObjectByGuid(model, spec.PrimaryGuid);
-                    if (primary == null)
+                    result.PlannedCount++;
+                    try
                     {
-                        result.Errors.Add("Primary not found: " + spec.PrimaryGuid);
-                        continue;
+                        var primary = TrySelectObjectByGuid(model, spec.PrimaryGuid);
+                        if (primary == null)
+                        {
+                            result.Errors.Add("Primary not found: " + spec.PrimaryGuid);
+                            continue;
+                        }
+
+                        var secondaries = new ArrayList();
+                        foreach (var guid in spec.SecondaryGuids ?? new List<string>())
+                        {
+                            var secondary = TrySelectObjectByGuid(model, guid);
+                            if (secondary == null)
+                                throw new InvalidOperationException("Secondary not found: " + guid);
+                            secondaries.Add(secondary);
+                        }
+                        if (secondaries.Count == 0)
+                            throw new InvalidOperationException("At least one secondary object is required.");
+
+                        // Tekla refuses a SECOND connection on a primary/secondary pair that already
+                        // carries one (verified live, Tekla 2023), so swapping a node type is a
+                        // delete + insert rather than an insert.
+                        var doomed = spec.ReplaceExisting
+                            ? FindComponentsOnPair(primary, secondaries)
+                            : new List<TSM.BaseComponent>();
+                        plannedReplacements += doomed.Count;
+
+                        var preview = new ComponentInfo
+                        {
+                            Guid = "(preview)",
+                            Type = "Connection",
+                            Name = spec.Name ?? "",
+                            Number = spec.Number,
+                            PrimaryGuid = ModelGuid(primary),
+                            SecondaryGuids = secondaries.Cast<TSM.ModelObject>()
+                                .Select(ModelGuid).ToList(),
+                            UpVector = spec.UpVector,
+                            AutoDirection = NormalizeAutoDirection(spec.AutoDirection),
+                        };
+                        if (result.ComponentPreview.Count < 20)
+                            result.ComponentPreview.Add(preview);
+                        if (!apply) continue;
+
+                        progress.BeginWrite(); // replace-mode deletes, then the insert
+                        foreach (var existing in doomed)
+                        {
+                            if (existing.Delete()) result.DeletedCount++;
+                            else result.Errors.Add(
+                                "Could not delete existing component id " +
+                                existing.Identifier.ID + " occupying this pair.");
+                        }
+                        // The pair must be free in the DATABASE before the replacement is inserted.
+                        if (doomed.Count > 0 && !model.CommitChanges())
+                            throw new InvalidOperationException(
+                                "Tekla returned false from Model.CommitChanges() after deleting existing connections.");
+
+                        var connection = new TSM.Connection
+                        {
+                            Name = spec.Name ?? "",
+                            Number = spec.Number < 0
+                                ? TSM.BaseComponent.CUSTOM_OBJECT_NUMBER
+                                : spec.Number,
+                        };
+                        if (!connection.SetPrimaryObject(primary))
+                            throw new InvalidOperationException(
+                                "Tekla rejected the connection primary object.");
+                        if (!connection.SetSecondaryObjects(secondaries))
+                            throw new InvalidOperationException(
+                                "Tekla rejected one or more connection secondary objects.");
+
+                        if (spec.UpVector != null)
+                            connection.UpVector = new TSG.Vector(
+                                spec.UpVector.X, spec.UpVector.Y, spec.UpVector.Z);
+
+                        connection.AutoDirectionType = ParseAutoDirection(spec.AutoDirection);
+                        if (!string.IsNullOrWhiteSpace(spec.AttributesFile) &&
+                            !connection.LoadAttributesFromFile(spec.AttributesFile))
+                            throw new InvalidOperationException(
+                                "Connection attributes file could not be loaded: " + spec.AttributesFile);
+
+                        if (!connection.Insert())
+                            throw new InvalidOperationException(
+                                "Tekla rejected connection insert: " + (spec.Name ?? ""));
+
+                        connection.SetUserProperty("MCP_ORIGIN", "mcp:create_connection");
+                        connection.Modify();
+                        result.CreatedCount++;
+                        result.CreatedIds.Add(connection.Identifier.ID);
+                        var createdGuid = ModelGuid(connection);
+                        if (!string.IsNullOrWhiteSpace(createdGuid))
+                            result.CreatedGuids.Add(createdGuid);
+
+                        var mapped = MapComponent(connection);
+                        if (result.ComponentPreview.Count > 0 &&
+                            result.ComponentPreview[result.ComponentPreview.Count - 1].Guid == "(preview)")
+                            result.ComponentPreview[result.ComponentPreview.Count - 1] = mapped;
+                        else if (result.ComponentPreview.Count < 20)
+                            result.ComponentPreview.Add(mapped);
                     }
-
-                    var secondaries = new ArrayList();
-                    foreach (var guid in spec.SecondaryGuids ?? new List<string>())
+                    catch (Exception exItem)
                     {
-                        var secondary = TrySelectObjectByGuid(model, guid);
-                        if (secondary == null)
-                            throw new InvalidOperationException("Secondary not found: " + guid);
-                        secondaries.Add(secondary);
+                        progress.ItemFailed(exItem);
+                        result.Errors.Add(ErrorText.Flatten(exItem));
                     }
-                    if (secondaries.Count == 0)
-                        throw new InvalidOperationException("At least one secondary object is required.");
-
-                    // Tekla refuses a SECOND connection on a primary/secondary pair that already
-                    // carries one (verified live, Tekla 2023), so swapping a node type is a
-                    // delete + insert rather than an insert.
-                    var doomed = spec.ReplaceExisting
-                        ? FindComponentsOnPair(primary, secondaries)
-                        : new List<TSM.BaseComponent>();
-                    plannedReplacements += doomed.Count;
-
-                    var preview = new ComponentInfo
-                    {
-                        Guid = "(preview)",
-                        Type = "Connection",
-                        Name = spec.Name ?? "",
-                        Number = spec.Number,
-                        PrimaryGuid = ModelGuid(primary),
-                        SecondaryGuids = secondaries.Cast<TSM.ModelObject>()
-                            .Select(ModelGuid).ToList(),
-                        UpVector = spec.UpVector,
-                        AutoDirection = NormalizeAutoDirection(spec.AutoDirection),
-                    };
-                    if (result.ComponentPreview.Count < 20)
-                        result.ComponentPreview.Add(preview);
-                    if (!apply) continue;
-
-                    progress.BeginWrite(); // replace-mode deletes, then the insert
-                    foreach (var existing in doomed)
-                    {
-                        if (existing.Delete()) result.DeletedCount++;
-                        else result.Errors.Add(
-                            "Could not delete existing component id " +
-                            existing.Identifier.ID + " occupying this pair.");
-                    }
-                    // The pair must be free in the DATABASE before the replacement is inserted.
-                    if (doomed.Count > 0) model.CommitChanges();
-
-                    var connection = new TSM.Connection
-                    {
-                        Name = spec.Name ?? "",
-                        Number = spec.Number < 0
-                            ? TSM.BaseComponent.CUSTOM_OBJECT_NUMBER
-                            : spec.Number,
-                    };
-                    if (!connection.SetPrimaryObject(primary))
-                        throw new InvalidOperationException(
-                            "Tekla rejected the connection primary object.");
-                    if (!connection.SetSecondaryObjects(secondaries))
-                        throw new InvalidOperationException(
-                            "Tekla rejected one or more connection secondary objects.");
-
-                    if (spec.UpVector != null)
-                        connection.UpVector = new TSG.Vector(
-                            spec.UpVector.X, spec.UpVector.Y, spec.UpVector.Z);
-
-                    connection.AutoDirectionType = ParseAutoDirection(spec.AutoDirection);
-                    if (!string.IsNullOrWhiteSpace(spec.AttributesFile) &&
-                        !connection.LoadAttributesFromFile(spec.AttributesFile))
-                        throw new InvalidOperationException(
-                            "Connection attributes file could not be loaded: " + spec.AttributesFile);
-
-                    if (!connection.Insert())
-                        throw new InvalidOperationException(
-                            "Tekla rejected connection insert: " + (spec.Name ?? ""));
-
-                    connection.SetUserProperty("MCP_ORIGIN", "mcp:create_connection");
-                    connection.Modify();
-                    result.CreatedCount++;
-                    result.CreatedIds.Add(connection.Identifier.ID);
-                    var createdGuid = ModelGuid(connection);
-                    if (!string.IsNullOrWhiteSpace(createdGuid))
-                        result.CreatedGuids.Add(createdGuid);
-
-                    var mapped = MapComponent(connection);
-                    if (result.ComponentPreview.Count > 0 &&
-                        result.ComponentPreview[result.ComponentPreview.Count - 1].Guid == "(preview)")
-                        result.ComponentPreview[result.ComponentPreview.Count - 1] = mapped;
-                    else if (result.ComponentPreview.Count < 20)
-                        result.ComponentPreview.Add(mapped);
                 }
-                catch (Exception exItem)
+
+                if (apply)
                 {
-                    progress.ItemFailed(exItem);
-                    result.Errors.Add(ErrorText.Flatten(exItem));
+                    ModelWriteGuard.CommitChecked(() => model.CommitChanges(), progress, result.Operation);
+                    RefreshComponentPreview(model, result);
                 }
-            }
 
-            if (apply)
-            {
-                model.CommitChanges();
-                progress.Complete();
-                RefreshComponentPreview(model, result);
-            }
-
-            if (plannedReplacements > 0)
-                result.Message = apply
-                    ? "Replace mode: deleted " + result.DeletedCount +
-                      " existing component(s) on the targeted pair(s) before inserting."
-                    : "Replace mode: " + plannedReplacements +
-                      " existing component(s) on the targeted pair(s) would be deleted first.";
+                if (plannedReplacements > 0)
+                    result.Message = apply
+                        ? "Replace mode: deleted " + result.DeletedCount +
+                          " existing component(s) on the targeted pair(s) before inserting."
+                        : "Replace mode: " + plannedReplacements +
+                          " existing component(s) on the targeted pair(s) would be deleted first.";
+                return Stamp(result, progress);
+            }, onRestoreFailed: msg => result.Message = AppendMessage(result.Message, msg));
         }
         catch (Exception ex)
         {
             progress.Fail(ex);
-            result.Message = ErrorText.Flatten(ex);
+            result.Message = AppendMessage(result.Message, ErrorText.Flatten(ex));
+            return Stamp(result, progress);
         }
-        return Stamp(result, progress);
     }
 
     public WriteResult ModifyConnections(
@@ -1614,69 +1645,72 @@ public sealed partial class TeklaModelService : ITeklaModelService
         try
         {
             var model = GetConnectedModel();
-            var writtenGuids = new List<string>();
-
-            foreach (var mod in modifications)
+            return InGlobalWorkPlane(model, () =>
             {
-                result.PlannedCount++;
-                try
+                var writtenGuids = new List<string>();
+
+                foreach (var mod in modifications)
                 {
-                    var component = TrySelectComponent(model, mod.Guid, mod.Id);
-                    if (component == null)
+                    result.PlannedCount++;
+                    try
                     {
-                        result.Errors.Add(
-                            "Connection not found: " +
-                            (string.IsNullOrWhiteSpace(mod.Guid)
-                                ? "id " + (mod.Id ?? 0)
-                                : mod.Guid));
-                        continue;
-                    }
+                        var component = TrySelectComponent(model, mod.Guid, mod.Id);
+                        if (component == null)
+                        {
+                            result.Errors.Add(
+                                "Connection not found: " +
+                                (string.IsNullOrWhiteSpace(mod.Guid)
+                                    ? "id " + (mod.Id ?? 0)
+                                    : mod.Guid));
+                            continue;
+                        }
 
-                    if (!apply)
+                        if (!apply)
+                        {
+                            if (result.ComponentPreview.Count < 20)
+                                result.ComponentPreview.Add(PlanComponentChange(component, mod));
+                            continue;
+                        }
+
+                        ApplyConnectionModification(component, mod);
+                        progress.BeginWrite(); // SetUserProperty writes straight to the model
+                        component.SetUserProperty("MCP_ORIGIN", "mcp:modify_connection");
+                        if (!component.Modify())
+                            throw new InvalidOperationException(
+                                "Tekla rejected the connection modify.");
+
+                        result.ModifiedCount++;
+                        var guid = ModelGuid(component);
+                        if (!string.IsNullOrWhiteSpace(guid) && writtenGuids.Count < 20)
+                            writtenGuids.Add(guid);
+                    }
+                    catch (Exception exItem)
                     {
-                        if (result.ComponentPreview.Count < 20)
-                            result.ComponentPreview.Add(PlanComponentChange(component, mod));
-                        continue;
+                        progress.ItemFailed(exItem);
+                        result.Errors.Add(ErrorText.Flatten(exItem));
                     }
-
-                    ApplyConnectionModification(component, mod);
-                    progress.BeginWrite(); // SetUserProperty writes straight to the model
-                    component.SetUserProperty("MCP_ORIGIN", "mcp:modify_connection");
-                    if (!component.Modify())
-                        throw new InvalidOperationException(
-                            "Tekla rejected the connection modify.");
-
-                    result.ModifiedCount++;
-                    var guid = ModelGuid(component);
-                    if (!string.IsNullOrWhiteSpace(guid) && writtenGuids.Count < 20)
-                        writtenGuids.Add(guid);
                 }
-                catch (Exception exItem)
+
+                if (apply)
                 {
-                    progress.ItemFailed(exItem);
-                    result.Errors.Add(ErrorText.Flatten(exItem));
+                    ModelWriteGuard.CommitChecked(() => model.CommitChanges(), progress, result.Operation);
+                    // Same reason as ModifyParts: read back the committed component so the caller
+                    // sees the orientation Tekla actually stored, not the one we asked for.
+                    foreach (var guid in writtenGuids)
+                    {
+                        if (TrySelectObjectByGuid(model, guid) is TSM.BaseComponent fresh)
+                            result.ComponentPreview.Add(MapComponent(fresh, includeChildren: true));
+                    }
                 }
-            }
-
-            if (apply)
-            {
-                model.CommitChanges();
-                progress.Complete();
-                // Same reason as ModifyParts: read back the committed component so the caller
-                // sees the orientation Tekla actually stored, not the one we asked for.
-                foreach (var guid in writtenGuids)
-                {
-                    if (TrySelectObjectByGuid(model, guid) is TSM.BaseComponent fresh)
-                        result.ComponentPreview.Add(MapComponent(fresh, includeChildren: true));
-                }
-            }
+                return Stamp(result, progress);
+            }, onRestoreFailed: msg => result.Message = AppendMessage(result.Message, msg));
         }
         catch (Exception ex)
         {
             progress.Fail(ex);
-            result.Message = ErrorText.Flatten(ex);
+            result.Message = AppendMessage(result.Message, ErrorText.Flatten(ex));
+            return Stamp(result, progress);
         }
-        return Stamp(result, progress);
     }
 
     /// <summary>
@@ -1978,12 +2012,25 @@ public sealed partial class TeklaModelService : ITeklaModelService
         {
             if (spec.Contour is null || spec.Contour.Count < 3) return null;
             var plate = new TSM.ContourPlate();
-            foreach (var p in spec.Contour)
-                plate.AddContourPoint(new TSM.ContourPoint(ToPoint(p), null));
+            for (var i = 0; i < spec.Contour.Count; i++)
+            {
+                var chamferSpec = spec.Chamfers?.FirstOrDefault(c => c.Index == i);
+                TSM.Chamfer? chamfer = null;
+                if (chamferSpec != null)
+                {
+                    chamfer = new TSM.Chamfer(chamferSpec.X, chamferSpec.Y, ParseChamferType(chamferSpec.Type))
+                    {
+                        DZ1 = chamferSpec.DZ1,
+                        DZ2 = chamferSpec.DZ2,
+                    };
+                }
+                plate.AddContourPoint(new TSM.ContourPoint(ToPoint(spec.Contour[i]), chamfer));
+            }
             if (!string.IsNullOrWhiteSpace(spec.Profile)) plate.Profile.ProfileString = spec.Profile;
             if (!string.IsNullOrWhiteSpace(spec.Material)) plate.Material.MaterialString = spec.Material;
             if (!string.IsNullOrWhiteSpace(spec.Class)) plate.Class = spec.Class;
             if (!string.IsNullOrWhiteSpace(spec.Name)) plate.Name = spec.Name;
+            ApplyNumberingSeries(plate, spec);
             ApplyMatchedAndExplicitPosition(
                 model, plate, spec.MatchPositionGuid, spec.Position);
             return plate.Insert() ? plate : null;
@@ -2008,9 +2055,33 @@ public sealed partial class TeklaModelService : ITeklaModelService
         if (!string.IsNullOrWhiteSpace(spec.Material)) beam.Material.MaterialString = spec.Material;
         if (!string.IsNullOrWhiteSpace(spec.Class)) beam.Class = spec.Class;
         if (!string.IsNullOrWhiteSpace(spec.Name)) beam.Name = spec.Name;
+        ApplyNumberingSeries(beam, spec);
         ApplyMatchedAndExplicitPosition(
             model, beam, spec.MatchPositionGuid, spec.Position);
         return beam.Insert() ? beam : null;
+    }
+
+    private static void ApplyNumberingSeries(TSM.Part part, PartSpec spec)
+    {
+        if (!string.IsNullOrWhiteSpace(spec.PartPrefix)) part.PartNumber.Prefix = spec.PartPrefix!.Trim();
+        if (spec.PartStartNumber.HasValue) part.PartNumber.StartNumber = spec.PartStartNumber.Value;
+        if (!string.IsNullOrWhiteSpace(spec.AssemblyPrefix)) part.AssemblyNumber.Prefix = spec.AssemblyPrefix!.Trim();
+        if (spec.AssemblyStartNumber.HasValue) part.AssemblyNumber.StartNumber = spec.AssemblyStartNumber.Value;
+    }
+
+    private static TSM.Chamfer.ChamferTypeEnum ParseChamferType(string? raw)
+    {
+        switch ((raw ?? "line").Trim().Replace('-', '_').ToLowerInvariant())
+        {
+            case "none": return TSM.Chamfer.ChamferTypeEnum.CHAMFER_NONE;
+            case "rounding": return TSM.Chamfer.ChamferTypeEnum.CHAMFER_ROUNDING;
+            case "arc": return TSM.Chamfer.ChamferTypeEnum.CHAMFER_ARC;
+            case "arc_point": return TSM.Chamfer.ChamferTypeEnum.CHAMFER_ARC_POINT;
+            case "square": return TSM.Chamfer.ChamferTypeEnum.CHAMFER_SQUARE;
+            case "square_parallel": return TSM.Chamfer.ChamferTypeEnum.CHAMFER_SQUARE_PARALLEL;
+            case "line_and_arc": return TSM.Chamfer.ChamferTypeEnum.CHAMFER_LINE_AND_ARC;
+            default: return TSM.Chamfer.ChamferTypeEnum.CHAMFER_LINE;
+        }
     }
 
     /// <summary>Build a believable preview DTO from a spec WITHOUT touching Tekla.</summary>
@@ -2365,6 +2436,13 @@ public sealed partial class TeklaModelService : ITeklaModelService
             TryFillFromIfcFile(referenceModel, transform, info, modelPath);
 
         info.Attributes = new Dictionary<string, string>(attributes);
+        info.GeometryStatus = info.Faces.Count > 0
+            ? "faces"
+            : info.AabbSource == "tekla-report-bbox"
+                ? "report-bbox-only"
+                : info.AabbSource == "ifc-placement-estimate"
+                    ? "ifc-placement-estimate"
+                    : "empty";
         return info;
     }
 
@@ -2414,9 +2492,26 @@ public sealed partial class TeklaModelService : ITeklaModelService
             var scale = transform.Scale;
             var basePoint = ReadOptionalGuid(referenceModel, "BasePointGuid");
             if (basePoint.HasValue && basePoint.Value != Guid.Empty)
-                info.Message = AppendMessage(
-                    info.Message,
-                    "IFC fallback: reference model uses a base point; placement may be offset.");
+            {
+                try
+                {
+                    var bp = TSM.ProjectInfo.GetBasePointByGuid(basePoint.Value);
+                    if (bp != null)
+                        info.Message = AppendMessage(
+                            info.Message,
+                            $"IFC fallback: reference model uses base point '{bp.Name}' (model offset {bp.LocationInModelX:F1}, {bp.LocationInModelY:F1}, {bp.LocationInModelZ:F1} mm, angleToNorth {bp.AngleToNorth:F4}).");
+                    else
+                        info.Message = AppendMessage(
+                            info.Message,
+                            "IFC fallback: reference model uses a base point; placement may be offset.");
+                }
+                catch
+                {
+                    info.Message = AppendMessage(
+                        info.Message,
+                        "IFC fallback: reference model uses a base point; placement may be offset.");
+                }
+            }
 
             info.PlacementOrigin = transform.TransformPoint(placement.Origin);
             info.PlacementXAxis = transform.TransformDirection(placement.AxisX);
@@ -2898,20 +2993,18 @@ public sealed partial class TeklaModelService : ITeklaModelService
         return model;
     }
 
-    private static T InGlobalWorkPlane<T>(TSM.Model model, Func<T> action)
+    private static T InGlobalWorkPlane<T>(
+        TSM.Model model,
+        Func<T> action,
+        Action<string>? onRestoreFailed = null)
     {
         var handler = model.GetWorkPlaneHandler();
         var previous = handler.GetCurrentTransformationPlane();
-        if (!handler.SetCurrentTransformationPlane(new TSM.TransformationPlane()))
-            throw new InvalidOperationException("Could not switch to the global transformation plane.");
-        try
-        {
-            return action();
-        }
-        finally
-        {
-            handler.SetCurrentTransformationPlane(previous);
-        }
+        return ModelWriteGuard.RunInGlobalWorkPlane(
+            () => handler.SetCurrentTransformationPlane(new TSM.TransformationPlane()),
+            () => handler.SetCurrentTransformationPlane(previous),
+            action,
+            onRestoreFailed);
     }
 
     /// <summary>
@@ -2944,6 +3037,7 @@ public sealed partial class TeklaModelService : ITeklaModelService
             ["Grid"] = TSM.ModelObject.ModelObjectEnum.GRID,
             ["ControlLine"] = TSM.ModelObject.ModelObjectEnum.CONTROL_LINE,
             ["ControlPoint"] = TSM.ModelObject.ModelObjectEnum.CONTROL_POINT,
+            ["ReferenceModel"] = TSM.ModelObject.ModelObjectEnum.REFERENCE_MODEL,
             ["ReferenceModelObject"] = TSM.ModelObject.ModelObjectEnum.REFERENCE_MODEL_OBJECT,
         };
 
@@ -2982,6 +3076,17 @@ public sealed partial class TeklaModelService : ITeklaModelService
             return Drain(new TSMUI.ModelObjectSelector().GetSelectedObjects());
         if (query?.GuidIn != null && query.GuidIn.Count > 0)
             return SelectByGuids(model, query.GuidIn);
+        if (query?.BboxMin != null && query.BboxMax != null)
+        {
+            // Native spatial index lookup (#60 A1). Materialize eagerly while global plane is active.
+            return InGlobalWorkPlane(model, () =>
+            {
+                var min = ToPoint(query.BboxMin);
+                var max = ToPoint(query.BboxMax);
+                var en = model.GetModelObjectSelector().GetObjectsByBoundingBox(min, max);
+                return Drain(en).ToList();
+            });
+        }
         if (query != null && !string.IsNullOrWhiteSpace(query.Type) &&
             TypeEnumMap.TryGetValue(query.Type!.Trim(), out var objectType))
             return Drain(model.GetModelObjectSelector().GetAllObjectsWithType(objectType));
@@ -3095,6 +3200,24 @@ public sealed partial class TeklaModelService : ITeklaModelService
             info.CenterY = Math.Round((controlLine.Line.Point1.Y + controlLine.Line.Point2.Y) / 2.0, 2);
             info.CenterZ = Math.Round((controlLine.Line.Point1.Z + controlLine.Line.Point2.Z) / 2.0, 2);
         }
+        else if (mo is TSM.ReferenceModel referenceModel)
+        {
+            try
+            {
+                var filename = referenceModel.Filename;
+                var activePath = referenceModel.ActiveFilePath;
+                var title = ReadOptionalString(referenceModel, "Title");
+                if (!string.IsNullOrWhiteSpace(filename)) info.ReferenceFilename = filename;
+                if (!string.IsNullOrWhiteSpace(activePath)) info.ReferenceActiveFilePath = activePath;
+                info.Name = !string.IsNullOrWhiteSpace(title)
+                    ? title!
+                    : (!string.IsNullOrWhiteSpace(filename) ? System.IO.Path.GetFileName(filename) : "");
+            }
+            catch
+            {
+                // Reference model metadata is best-effort.
+            }
+        }
 
         return info;
     }
@@ -3120,6 +3243,19 @@ public sealed partial class TeklaModelService : ITeklaModelService
         var pos = "";
         if (part.GetReportProperty("ASSEMBLY_POS", ref pos) && !string.IsNullOrEmpty(pos))
             info.AssemblyPos = pos;
+
+        if (part.GetPhase(out var phase))
+            info.Phase = phase.PhaseNumber;
+        if (part.PartNumber != null)
+        {
+            info.PartPrefix = part.PartNumber.Prefix;
+            info.PartStartNumber = part.PartNumber.StartNumber;
+        }
+        if (part.AssemblyNumber != null)
+        {
+            info.AssemblyPrefix = part.AssemblyNumber.Prefix;
+            info.AssemblyStartNumber = part.AssemblyNumber.StartNumber;
+        }
 
         double weight = 0;
         if (part.GetReportProperty("WEIGHT", ref weight))
@@ -3176,6 +3312,11 @@ public sealed partial class TeklaModelService : ITeklaModelService
 
     private static bool MatchesUda(TSM.ModelObject mo, ObjectQuery q)
     {
+        if (q.Phase.HasValue)
+        {
+            if (!mo.GetPhase(out var phase) || phase.PhaseNumber != q.Phase.Value)
+                return false;
+        }
         if (!string.IsNullOrWhiteSpace(q.UdaName) && q.UdaIsEmpty)
         {
             // "Not processed yet": the UDA is absent or blank. Distinct from UdaEquals, which

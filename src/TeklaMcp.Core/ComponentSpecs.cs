@@ -19,6 +19,7 @@ public static class ComponentSpecs
         (type ?? "").Trim().ToLowerInvariant().Replace('-', '_').Replace(' ', '_') switch
         {
             "object" or "model_object" or "part" => "object",
+            "object_group" or "objects" or "object_list" or "object_collection" => "object_group",
             "point" or "position" => "point",
             "two_points" or "twopoints" or "points" or "line" => "two_points",
             "polygon" => "polygon",
@@ -53,6 +54,10 @@ public static class ComponentSpecs
                 {
                     case "object":
                         if (string.IsNullOrWhiteSpace(input!.Guid)) errors.Add($"inputs[{i}]: type=object needs a guid.");
+                        break;
+                    case "object_group":
+                        if (input!.Guids == null || input.Guids.Count == 0)
+                            errors.Add($"inputs[{i}]: type=object_group needs at least one guid in guids.");
                         break;
                     case "point":
                         if (points != 1) errors.Add($"inputs[{i}]: type=point needs exactly 1 point (got {points}).");

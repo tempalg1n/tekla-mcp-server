@@ -30,7 +30,7 @@ dotnet build src/TeklaMcp.Server -c Release
 dotnet test tests/TeklaMcp.Tests -c Release
 # MCP stdio smoke — the second argument is the exact number of registered tools:
 dotnet run --project tests/TeklaMcp.Smoke -c Release -- \
-  src/TeklaMcp.Server/bin/Release/net8.0/TeklaMcp.Server.dll 120
+  src/TeklaMcp.Server/bin/Release/net8.0/TeklaMcp.Server.dll 131
 ```
 
 If you changed anything under `src/TeklaMcp.Tekla/`, also compile the solution for every
@@ -105,6 +105,14 @@ Follow the pattern documented in [AGENTS.md](AGENTS.md):
    exact number, so CI fails otherwise.
 
 Tool names: `tekla_<verb>_<noun>`, snake_case. Prefer read-only verbs (`get`, `list`, `find`, `analyze`) unless there is an explicit need for mutating operations with a safety gate. Mutating tools follow the write conventions in [AGENTS.md](AGENTS.md): `apply=false` preview by default, a batch `limit`, the optional `expectedModelPath`, and the `ToolHelpers.Write(...)` wrapper so every result carries `outcome` and `target`.
+
+## Branching, worktrees & AI-assisted workflows
+
+- Keep `main` always releasable. Create short-lived branches from `main`: `feat/<slug>`, `fix/<slug>`,
+  or `release/x.y.z`.
+- Delete merged branches and prune temporary git worktrees immediately after a PR merges (`git worktree remove` + `git worktree prune`). Do not leave orphan `claude/*` or `backup/*` branches.
+- AI agents working in this repo follow [AGENTS.md](AGENTS.md): plan first, keep `Core`/`Mock` Tekla-free (`netstandard2.0`), run `dotnet test`, `TeklaMcp.Smoke`, and all six `TeklaVersion` compiles, and verify live changes on a scratch model before claiming success.
+- Contribute to [`skills/`](skills/README.md) only with field-proven workflows distilled from real Tekla sessions (never generated purely by reading server source code).
 
 ## Pull requests
 

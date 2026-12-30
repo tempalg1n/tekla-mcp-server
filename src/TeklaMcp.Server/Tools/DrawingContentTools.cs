@@ -412,7 +412,8 @@ public static class DrawingContentTools
 
     [McpServerTool(Name = "tekla_create_drawing_text", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]
     [Description("Create text in a view (view-local/model coordinates) or on the sheet (paper mm). " +
-                 "Preview unless apply=true.")]
+                 "Use placing='fixed' and anchor='middle_left'/'top_left'/'center'/... to prevent " +
+                 "Tekla free-placing shifts and align columns directly. Preview unless apply=true.")]
     public static DrawingWriteResult CreateDrawingText(
         ITeklaModelService model,
         [Description("Text contents.")] string text,
@@ -422,11 +423,43 @@ public static class DrawingContentTools
         [Description("view (default), model, or sheet.")] string coordinateSpace = "view",
         [Description("Target view index (default 0); use -1 with coordinateSpace=sheet. Ignored when viewId supplied.")] int viewIndex = 0,
         [Description("Saved text attributes file.")] string attributeFile = "",
+        [Description("Placing mode: 'fixed' (exact position), 'free', or empty (attribute default).")] string placing = "",
+        [Description("Bbox anchor placed on point: top_left, top_center, top_right, middle_left, center, middle_right, bottom_left, bottom_center, bottom_right.")] string anchor = "",
+        [Description("Text alignment: left, center, right, or empty.")] string alignment = "",
+        [Description("Optional font family name (e.g. 'GOST type A Tekla').")] string? fontName = null,
+        [Description("Optional font height in paper mm.")] double? fontHeight = null,
+        [Description("Optional bold flag.")] bool? fontBold = null,
+        [Description("Optional italic flag.")] bool? fontItalic = null,
         [Description("Set true to create; false returns preview.")] bool apply = false,
-        [Description(ToolHelpers.ExpectedModelPathDescription)] string? expectedModelPath = null) =>
-        CreateOne(model, "text", point, viewId, viewId2, viewIndex, coordinateSpace,
+        [Description(ToolHelpers.ExpectedModelPathDescription)] string? expectedModelPath = null)
+    {
+        var normalizedPlacing = (placing ?? "").Trim().ToLowerInvariant();
+        if (normalizedPlacing.Length > 0 && normalizedPlacing != "fixed" && normalizedPlacing != "free")
+            return ToolValidationFailure("create_drawing_objects", apply, "placing must be fixed, free, or empty.");
+        var normalizedAnchor = "";
+        if (!string.IsNullOrWhiteSpace(anchor))
+        {
+            normalizedAnchor = DrawingTextAnchor.Normalize(anchor) ?? "";
+            if (normalizedAnchor.Length == 0)
+                return ToolValidationFailure(
+                    "create_drawing_objects", apply,
+                    "Unknown anchor. Use top_left, top_center, top_right, middle_left, center, middle_right, bottom_left, bottom_center, or bottom_right.");
+        }
+        var normalizedAlign = (alignment ?? "").Trim().ToLowerInvariant();
+        if (normalizedAlign.Length > 0 && normalizedAlign != "left" && normalizedAlign != "center" && normalizedAlign != "right")
+            return ToolValidationFailure("create_drawing_objects", apply, "alignment must be left, center, right, or empty.");
+
+        return CreateOne(model, "text", point, viewId, viewId2, viewIndex, coordinateSpace,
             attributeFile, text: text, apply: apply,
-            expectedModelPath: expectedModelPath);
+            expectedModelPath: expectedModelPath,
+            placing: normalizedPlacing,
+            anchor: normalizedAnchor.Length == 0 ? null : normalizedAnchor,
+            alignment: normalizedAlign.Length == 0 ? null : normalizedAlign,
+            fontName: string.IsNullOrWhiteSpace(fontName) ? null : fontName,
+            fontHeight: fontHeight,
+            fontBold: fontBold,
+            fontItalic: fontItalic);
+    }
 
     [McpServerTool(Name = "tekla_create_drawing_line", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]
     [Description("Create a line in the ACTIVE drawing. Points use view-local/model/sheet coordinates. " +
@@ -805,10 +838,11 @@ public static class DrawingContentTools
             expectedModelPath: expectedModelPath);
 
     [McpServerTool(Name = "tekla_modify_drawing_objects", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
-    [Description("Batch edit active-drawing objects: change Text contents, move, set visibility, " +
-                 "or load an attributes file; on marks also set insertionPoint, leaderStart (puts the mark " +
-                 "on a leader line) and contentText. Address by non-zero session Object ID:ID2 or current " +
-                 "selection. Preview unless apply=true.")]
+    [Description("Batch edit active-drawing objects: change Text contents, rename SectionMark/DetailMark " +
+                 "(markName), override fonts (fontName/fontHeight/fontBold/fontItalic), move, set " +
+                 "visibility, or load an attributes file; on marks also set insertionPoint, leaderStart, " +
+                 "contentText (supports \\n and {{symbol:file@index}}) and contentElements. Address by " +
+                 "non-zero session Object ID:ID2 or current selection. Preview unless apply=true.")]
     public static DrawingWriteResult ModifyDrawingObjects(
         ITeklaModelService model,
         [Description("Object IDs 'id:id2; id:id2'.")] string? objectIds = null,
@@ -823,10 +857,17 @@ public static class DrawingContentTools
         [Description(ToolHelpers.ExpectedModelPathDescription)] string? expectedModelPath = null,
         [Description("Marks: new insertion point 'x,y,z' (view coordinates).")] string? insertionPoint = null,
         [Description("Marks: leader-line start 'x,y,z' (view coordinates).")] string? leaderStart = null,
-        [Description("Marks: replace the content with this text.")] string? contentText = null)
+        [Description("Marks: replace the content with this text (\\n = newline, {{symbol:file@index}} = symbol).")] string? contentText = null,
+        [Description("Marks: structured content elements (text, newline, symbol, property, uda).")] IReadOnlyList<MarkContentElementSpec>? contentElements = null,
+        [Description("SectionMark / DetailMark only: set MarkName directly by objectId.")] string? markName = null,
+        [Description("Optional font family name override (e.g. 'GOST type A Tekla').")] string? fontName = null,
+        [Description("Optional font height override (paper mm).")] double? fontHeight = null,
+        [Description("Optional bold override.")] bool? fontBold = null,
+        [Description("Optional italic override.")] bool? fontItalic = null)
     {
-        var rejected = RejectEmptyMutationScope(
-            model, "modify_drawing_objects", objectIds, types, useSelection, apply);
+        var query = DrawingToolHelpers.BuildObjectQuery(
+            objectIds: objectIds, types: types, useSelection: useSelection);
+        var rejected = RejectEmptyMutationScope(model, "modify_drawing_objects", query, apply);
         var parsedInsertion = ToolHelpers.ParsePoint(insertionPoint);
         var parsedLeader = ToolHelpers.ParsePoint(leaderStart);
         if ((!string.IsNullOrWhiteSpace(insertionPoint) && parsedInsertion == null) ||
@@ -849,8 +890,7 @@ public static class DrawingContentTools
                 "modify_drawing_objects", apply,
                 "visibility must be drawing, view, show_drawing, or show_view.");
         return ToolHelpers.Write(model, expectedModelPath, () => model.ModifyDrawingObjects(
-            DrawingToolHelpers.BuildObjectQuery(
-                objectIds: objectIds, types: types, useSelection: useSelection),
+            query,
             new DrawingObjectModification
             {
                 Text = text,
@@ -860,9 +900,71 @@ public static class DrawingContentTools
                 InsertionPoint = parsedInsertion,
                 LeaderStart = parsedLeader,
                 ContentText = contentText,
+                ContentElements = contentElements?.ToList(),
+                MarkName = markName,
+                FontName = string.IsNullOrWhiteSpace(fontName) ? null : fontName,
+                FontHeight = fontHeight,
+                FontBold = fontBold,
+                FontItalic = fontItalic,
             },
             apply,
             limit));
+    }
+
+    [McpServerTool(Name = "tekla_create_drawing_table", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]
+    [Description("Create a bordered drawing table (grid lines + fixed-placing anchored cell texts) " +
+                 "in one preview/apply call (max 500 drawing objects). origin is the table's TOP-LEFT " +
+                 "corner in coordinateSpace (sheet paper mm by default with viewIndex=-1).")]
+    public static DrawingWriteResult CreateDrawingTable(
+        ITeklaModelService model,
+        [Description("Top-left table corner 'x,y,z'.")] string origin,
+        [Description("Column widths (comma/semicolon separated, mm or view units).")] string colWidths,
+        [Description("Data rows (each row is a list of cell strings).")] IReadOnlyList<IReadOnlyList<string>>? rows = null,
+        [Description("Optional header row cell strings.")] IReadOnlyList<string>? headers = null,
+        [Description("Optional explicit per-row heights (headers included if supplied).")] string? rowHeights = null,
+        [Description("Default data row height (default 8).")] double defaultRowHeight = 8.0,
+        [Description("Header row height (default 10).")] double headerHeight = 10.0,
+        [Description("Optional per-column alignments (left, center, right; comma separated).")] string? alignments = null,
+        [Description("Cell horizontal padding (default 1.5).")] double paddingMm = 1.5,
+        [Description("Optional font family name (e.g. 'GOST type A Tekla').")] string? fontName = null,
+        [Description("Optional font height (paper mm).")] double? fontHeight = null,
+        [Description("Bold header text. Default true.")] bool headerFontBold = true,
+        [Description("Saved line attributes file.")] string lineAttributeFile = "",
+        [Description("Saved text attributes file.")] string textAttributeFile = "",
+        [Description("Target View ID; omit with viewIndex=-1 for sheet.")] int? viewId = null,
+        [Description("Target View ID2.")] int? viewId2 = null,
+        [Description("Target view index; -1 for sheet (default).")] int viewIndex = -1,
+        [Description("sheet (default), view, or model.")] string coordinateSpace = "sheet",
+        [Description("Set true to create; false returns preview.")] bool apply = false,
+        [Description(ToolHelpers.ExpectedModelPathDescription)] string? expectedModelPath = null)
+    {
+        var originPt = ToolHelpers.ParsePoint(origin);
+        if (originPt == null)
+            return ToolValidationFailure("create_drawing_table", apply, "origin must use 'x,y,z'.");
+        var spec = new DrawingTableSpec
+        {
+            Origin = originPt,
+            ViewId = viewId,
+            ViewId2 = viewId2,
+            ViewIndex = viewIndex,
+            CoordinateSpace = (coordinateSpace ?? "sheet").Trim().ToLowerInvariant(),
+            ColWidths = ToolHelpers.ParseNums(colWidths),
+            RowHeights = ToolHelpers.ParseNums(rowHeights),
+            DefaultRowHeight = defaultRowHeight,
+            HeaderHeight = headerHeight,
+            Headers = headers?.ToList() ?? new List<string>(),
+            Rows = rows?.Select(r => r?.ToList() ?? new List<string>()).ToList() ?? new List<List<string>>(),
+            Alignments = ToolHelpers.ParseList(alignments),
+            PaddingMm = paddingMm,
+            FontName = fontName,
+            FontHeight = fontHeight,
+            HeaderFontBold = headerFontBold,
+            LineAttributeFile = lineAttributeFile ?? "",
+            TextAttributeFile = textAttributeFile ?? "",
+        };
+        if (!DrawingTableBuilder.TryBuild(spec, out var objects, out var error))
+            return ToolValidationFailure("create_drawing_table", apply, error!);
+        return ToolHelpers.Write(model, expectedModelPath, () => model.CreateDrawingObjects(objects, apply));
     }
 
     [McpServerTool(Name = "tekla_delete_drawing_objects", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
@@ -877,12 +979,12 @@ public static class DrawingContentTools
         [Description("Set true to delete; false returns preview.")] bool apply = false,
         [Description(ToolHelpers.ExpectedModelPathDescription)] string? expectedModelPath = null)
     {
-        var rejected = RejectEmptyMutationScope(
-            model, "delete_drawing_objects", objectIds, types, useSelection, apply);
+        var query = DrawingToolHelpers.BuildObjectQuery(
+            objectIds: objectIds, types: types, useSelection: useSelection);
+        var rejected = RejectEmptyMutationScope(model, "delete_drawing_objects", query, apply);
         if (rejected != null) return rejected;
         return ToolHelpers.Write(model, expectedModelPath, () => model.ModifyDrawingObjects(
-            DrawingToolHelpers.BuildObjectQuery(
-                objectIds: objectIds, types: types, useSelection: useSelection),
+            query,
             new DrawingObjectModification { Delete = true },
             apply,
             limit));
@@ -899,13 +1001,12 @@ public static class DrawingContentTools
         [Description("Set true to merge; false returns preview.")] bool apply = false,
         [Description(ToolHelpers.ExpectedModelPathDescription)] string? expectedModelPath = null)
     {
-        var rejected = RejectEmptyMutationScope(
-            model, "merge_drawing_marks", objectIds, null, useSelection, apply);
-        if (rejected != null) return rejected;
+        var query = DrawingToolHelpers.BuildObjectQuery(
+            objectIds: objectIds, types: "Mark,MarkSet", useSelection: useSelection);
+        if (query.ObjectIds.Count == 0 && !query.UseSelection)
+            return UnscopedMutationResult(model, "merge_drawing_marks", apply);
         return ToolHelpers.Write(model, expectedModelPath, () => model.OperateDrawingMarks(
-            DrawingToolHelpers.BuildObjectQuery(
-                objectIds: objectIds, types: "Mark,MarkSet", useSelection: useSelection),
-            "merge", apply, limit));
+            query, "merge", apply, limit));
     }
 
     [McpServerTool(Name = "tekla_split_drawing_marks", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
@@ -919,13 +1020,12 @@ public static class DrawingContentTools
         [Description("Set true to split; false returns preview.")] bool apply = false,
         [Description(ToolHelpers.ExpectedModelPathDescription)] string? expectedModelPath = null)
     {
-        var rejected = RejectEmptyMutationScope(
-            model, "split_drawing_marks", objectIds, null, useSelection, apply);
-        if (rejected != null) return rejected;
+        var query = DrawingToolHelpers.BuildObjectQuery(
+            objectIds: objectIds, types: "Mark,MarkSet", useSelection: useSelection);
+        if (query.ObjectIds.Count == 0 && !query.UseSelection)
+            return UnscopedMutationResult(model, "split_drawing_marks", apply);
         return ToolHelpers.Write(model, expectedModelPath, () => model.OperateDrawingMarks(
-            DrawingToolHelpers.BuildObjectQuery(
-                objectIds: objectIds, types: "Mark,MarkSet", useSelection: useSelection),
-            "split", apply, limit));
+            query, "split", apply, limit));
     }
 
     private static DrawingWriteResult CreateOne(
@@ -954,7 +1054,13 @@ public static class DrawingContentTools
         Point3D? lineEnd = null,
         string? contentText = null,
         string? copyContentFrom = null,
-        string? arcPointsMode = null)
+        string? arcPointsMode = null,
+        string? anchor = null,
+        string? alignment = null,
+        string? fontName = null,
+        double? fontHeight = null,
+        bool? fontBold = null,
+        bool? fontItalic = null)
     {
         var normalizedKind = (kind ?? "").Trim().Replace("-", "_").ToLowerInvariant();
         var normalizedSpace = (coordinateSpace ?? "view").Trim().ToLowerInvariant();
@@ -1040,6 +1146,12 @@ public static class DrawingContentTools
                 LineEnd = lineEnd,
                 ContentText = string.IsNullOrWhiteSpace(contentText) ? null : contentText,
                 CopyContentFromObjectId = string.IsNullOrWhiteSpace(copyContentFrom) ? null : copyContentFrom,
+                Anchor = string.IsNullOrWhiteSpace(anchor) ? null : anchor,
+                Alignment = string.IsNullOrWhiteSpace(alignment) ? null : alignment,
+                FontName = string.IsNullOrWhiteSpace(fontName) ? null : fontName,
+                FontHeight = fontHeight,
+                FontBold = fontBold,
+                FontItalic = fontItalic,
             },
         }, apply));
     }
@@ -1087,16 +1199,51 @@ public static class DrawingContentTools
     private static DrawingWriteResult? RejectEmptyMutationScope(
         ITeklaModelService model,
         string operation,
-        string? objectIds,
-        string? types,
-        bool useSelection,
-        bool apply)
-    {
-        if (!string.IsNullOrWhiteSpace(objectIds) ||
-            !string.IsNullOrWhiteSpace(types) ||
-            useSelection)
-            return null;
-        return new DrawingWriteResult
+        DrawingObjectQuery query,
+        bool apply) =>
+        DrawingSelectors.HasDrawingObjectScope(query)
+            ? null
+            : UnscopedMutationResult(model, operation, apply);
+
+    [McpServerTool(Name = "tekla_get_view_attributes", ReadOnly = true, OpenWorld = false)]
+    [Description("Read a Tekla drawing view attributes bundle (<name>.vi, .vi.filter, .vi.npfilter) " +
+                 "from the model attributes folder or configured firm/project/system folders as " +
+                 "structured settings and filter rules (issue #29).")]
+    public static ViewAttributesInfo GetViewAttributes(
+        ITeklaModelService model,
+        [Description("Base attribute file name without .vi extension, e.g. 'standard' or 'plan_km'.")] string name)
+        => model.GetViewAttributes(name);
+
+    [McpServerTool(Name = "tekla_save_view_attributes", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
+    [Description("Generate or patch <name>.vi, .vi.filter (main parts) and .vi.npfilter (neighbour parts) " +
+                 "under <model>\\attributes\\, preserving embedded UTF-8 XML inside CP1251 .vi files " +
+                 "byte-for-byte. Refuses to overwrite a name already loaded in this session and suggests " +
+                 "a versioned name (<name>_v2) unless overwriteCached=true (issues #29, #60 C). Preview unless apply=true.")]
+    public static ViewAttributesSaveResult SaveViewAttributes(
+        ITeklaModelService model,
+        [Description("Target attribute name without .vi extension.")] string name,
+        [Description("Base .vi template name to copy from. Default 'standard'.")] string baseFile = "standard",
+        [Description("Optional key/value overrides for the .vi file (e.g. view_scale, vnpm.create, vwel.create).")] Dictionary<string, string>? overrides = null,
+        [Description("Optional main-part filter rules (.vi.filter).")] List<ViewFilterRule>? filterRules = null,
+        [Description("Optional neighbour-part filter rules (.vi.npfilter).")] List<ViewFilterRule>? neighbourFilterRules = null,
+        [Description("Allow overwriting a name already loaded in this session. Default false.")] bool overwriteCached = false,
+        [Description("Set true to write files. Default false = preview.")] bool apply = false,
+        [Description(ToolHelpers.ExpectedModelPathDescription)] string? expectedModelPath = null)
+        => ToolHelpers.Write(model, expectedModelPath, () => model.SaveViewAttributes(new ViewAttributesSaveRequest
+        {
+            Name = name,
+            BaseFile = baseFile,
+            Overrides = overrides ?? new Dictionary<string, string>(),
+            FilterRules = filterRules,
+            NeighbourFilterRules = neighbourFilterRules,
+            OverwriteCached = overwriteCached,
+        }, apply));
+
+    private static DrawingWriteResult UnscopedMutationResult(
+        ITeklaModelService model,
+        string operation,
+        bool apply) =>
+        new DrawingWriteResult
         {
             Operation = operation,
             Applied = apply,
@@ -1106,5 +1253,4 @@ public static class DrawingContentTools
                 "Refusing an unscoped drawing-object mutation. Supply objectIds, types, " +
                 "or useSelection=true, preview it, then apply.",
         };
-    }
 }

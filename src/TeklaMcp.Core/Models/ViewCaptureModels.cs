@@ -11,8 +11,17 @@ public sealed class ViewCaptureRequest
     /// <summary>Objects to zoom to / highlight / number.</summary>
     public List<string> Guids { get; set; } = new List<string>();
 
+    /// <summary>Integer model object IDs (e.g. reference-model objects with empty Tekla GUID).</summary>
+    public List<int> Ids { get; set; } = new List<int>();
+
+    /// <summary>IFC GlobalIds resolved across reference models.</summary>
+    public List<string> ExternalGuids { get; set; } = new List<string>();
+
     /// <summary>Use the current Tekla selection as the targets.</summary>
     public bool UseSelection { get; set; }
+
+    /// <summary>Bring a covered/inactive open view to the front before capturing (Tekla 2024+).</summary>
+    public bool Activate { get; set; }
 
     /// <summary>Zoom the view to the targets (when there are targets).</summary>
     public bool Zoom { get; set; } = true;
@@ -98,6 +107,10 @@ public sealed class ViewCaptureResult
     public int TargetsRequested { get; set; }
     public int TargetsFound { get; set; }
     public List<string> MissingGuids { get; set; } = new List<string>();
+    public List<int> MissingIds { get; set; } = new List<int>();
+    public List<string> MissingExternalGuids { get; set; } = new List<string>();
+    public bool ViewActivated { get; set; }
+    public bool ActiveViewRestored { get; set; }
 
     public bool CameraChanged { get; set; }
     public bool CameraRestored { get; set; }

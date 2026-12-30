@@ -23,12 +23,12 @@ namespace TeklaMcp.Tekla;
 public sealed partial class TeklaModelService
 {
     private const int DrawingBatchLimit = 50;
-    private const int DrawingObjectBatchLimit = 200;
+    private const int DrawingObjectBatchLimit = 500;
 
     /// <summary>Objects scanned when model-geometry filters run before the result cap.</summary>
     private const int DrawingObjectScanLimit = 50000;
 
-    public DrawingStatusInfo GetDrawingStatus()
+    public DrawingStatusInfo GetDrawingStatus(IReadOnlyList<string>? udaNames = null)
     {
         var result = new DrawingStatusInfo { Backend = BackendName };
         try
@@ -43,7 +43,11 @@ public sealed partial class TeklaModelService
 
             var active = handler.GetActiveDrawing();
             result.AnyDrawingOpen = active != null;
-            if (active != null) result.ActiveDrawing = MapDrawing(active, active);
+            if (active != null)
+            {
+                if (udaNames != null && udaNames.Count > 0) GetConnectedModel();
+                result.ActiveDrawing = MapDrawing(active, active, udaNames);
+            }
             result.UnsavedMcpWrites = active != null ? DrawingSaves.UnsavedWrites : 0;
         }
         catch (Exception ex) when (!result.Connected)
@@ -62,19 +66,35 @@ public sealed partial class TeklaModelService
         try
         {
             query = query ?? new DrawingQuery();
+            var wantsUdas = query.UdaNames != null && query.UdaNames.Count > 0;
+            if (wantsUdas) GetConnectedModel();
             var active = TryGetActiveDrawing(handler);
+            var cap = NormalizeLimit(limit, 10000);
+            if (cap == 0) return rows;
+
+            if (query.ActiveOnly)
+            {
+                if (active == null) return rows;
+                var activeInfo = MapDrawing(active, active);
+                if (MatchesDrawing(activeInfo, query))
+                {
+                    if (wantsUdas) activeInfo.Udas = ReadDrawingUdas(active, query.UdaNames!);
+                    rows.Add(activeInfo);
+                }
+                return rows;
+            }
+
             var enumerator = query.SelectedOnly
                 ? handler.GetDrawingSelector().GetSelected()
                 : handler.GetDrawings();
 
-            var cap = NormalizeLimit(limit, 10000);
-            if (cap == 0) return rows;
             while (enumerator.MoveNext())
             {
                 var drawing = enumerator.Current;
                 if (drawing == null) continue;
                 var info = MapDrawing(drawing, active);
                 if (!MatchesDrawing(info, query)) continue;
+                if (wantsUdas) info.Udas = ReadDrawingUdas(drawing, query.UdaNames!);
                 rows.Add(info);
                 if (rows.Count >= cap) break;
             }
@@ -597,6 +617,7 @@ public sealed partial class TeklaModelService
     {
         var result = NewDrawingWriteResult("modify_drawings", apply);
         modification = modification ?? new DrawingModification();
+        var hasUdas = modification.UdaUpdates != null && modification.UdaUpdates.Count > 0;
         if (modification.Name == null &&
             modification.Title1 == null &&
             modification.Title2 == null &&
@@ -604,7 +625,8 @@ public sealed partial class TeklaModelService
             !modification.IsFrozen.HasValue &&
             !modification.IsLocked.HasValue &&
             !modification.IsMasterDrawing.HasValue &&
-            !modification.IsReadyForIssue.HasValue)
+            !modification.IsReadyForIssue.HasValue &&
+            !hasUdas)
         {
             result.Message = "No drawing fields were supplied to modify.";
             return result;
@@ -612,6 +634,18 @@ public sealed partial class TeklaModelService
         try
         {
             var handler = GetDrawingHandler();
+            if (hasUdas)
+            {
+                GetConnectedModel();
+                var typeProblems = CheckUdaUpdateTypes(modification.UdaUpdates!);
+                if (typeProblems.Count > 0)
+                {
+                    result.Outcome = apply ? WriteOutcome.NotWritten : WriteOutcome.Planned;
+                    result.Message = (apply ? "Nothing was written: " : "These values cannot be written: ") +
+                                     string.Join(" ", typeProblems);
+                    return result;
+                }
+            }
             var keyError = ValidateUniqueDrawingKeys(handler, query);
             if (keyError != null)
             {
@@ -620,9 +654,31 @@ public sealed partial class TeklaModelService
             }
             var active = TryGetActiveDrawing(handler);
             var drawings = ResolveDrawings(handler, query, limit ?? DrawingBatchLimit);
+            var udaKeys = hasUdas ? modification.UdaUpdates!.Keys.ToList() : null;
             result.PlannedCount = drawings.Count;
-            result.DrawingPreview.AddRange(drawings.Take(20).Select(d => MapDrawing(d, active)));
-            if (!apply) return result;
+            if (!apply)
+            {
+                foreach (var d in drawings.Take(20))
+                {
+                    var preview = MapDrawing(d, active, udaKeys, includeMissingUdas: hasUdas);
+                    if (modification.Name != null) preview.Name = modification.Name;
+                    if (modification.Title1 != null) preview.Title1 = modification.Title1;
+                    if (modification.Title2 != null) preview.Title2 = modification.Title2;
+                    if (modification.Title3 != null) preview.Title3 = modification.Title3;
+                    if (modification.IsFrozen.HasValue) preview.IsFrozen = modification.IsFrozen.Value;
+                    if (modification.IsLocked.HasValue) preview.IsLocked = modification.IsLocked.Value;
+                    if (modification.IsMasterDrawing.HasValue) preview.IsMasterDrawing = modification.IsMasterDrawing.Value;
+                    if (modification.IsReadyForIssue.HasValue) preview.IsReadyForIssue = modification.IsReadyForIssue.Value;
+                    if (hasUdas)
+                    {
+                        preview.Udas ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                        foreach (var kv in modification.UdaUpdates!)
+                            preview.Udas[kv.Key] = kv.Value ?? "";
+                    }
+                    result.DrawingPreview.Add(preview);
+                }
+                return result;
+            }
 
             var modifiedDrawings = new List<TSD.Drawing>();
             foreach (var drawing in drawings)
@@ -630,11 +686,14 @@ public sealed partial class TeklaModelService
                 try
                 {
                     ApplyDrawingModification(drawing, modification);
+                    if (hasUdas) ApplyDrawingUdaUpdates(drawing, modification.UdaUpdates!);
                     if (!drawing.Modify()) throw new InvalidOperationException("Tekla rejected drawing Modify().");
                     StampDrawingOrigin(drawing, "mcp:modify_drawing");
                     result.ModifiedCount++;
-                    CommitDrawingChanges(
-                        drawing, "Tekla MCP: modify drawing", result);
+                    if (active != null && SameDatabaseObject(active, drawing))
+                        CommitActiveDrawingChanges(drawing, "Tekla MCP: modify drawing", result);
+                    else
+                        CommitDrawingChanges(drawing, "Tekla MCP: modify drawing", result);
                     modifiedDrawings.Add(drawing);
                 }
                 catch (Exception exItem)
@@ -649,7 +708,7 @@ public sealed partial class TeklaModelService
                 foreach (var d in modifiedDrawings.Take(20))
                 {
                     try { d.Select(); } catch { }
-                    result.DrawingPreview.Add(MapDrawing(d, active));
+                    result.DrawingPreview.Add(MapDrawing(d, active, udaKeys, includeMissingUdas: hasUdas));
                 }
             }
         }
@@ -669,6 +728,12 @@ public sealed partial class TeklaModelService
     {
         var op = (operation ?? "").Trim().ToLowerInvariant();
         var result = NewDrawingWriteResult(op + "_drawings", apply);
+        if (op == "delete" && !DrawingSelectors.HasDrawingScope(query))
+        {
+            result.Outcome = apply ? WriteOutcome.NotWritten : WriteOutcome.Planned;
+            result.Message = "Delete requires a key/type/mark/name filter or Drawing List selection.";
+            return result;
+        }
         try
         {
             var handler = GetDrawingHandler();
@@ -861,11 +926,17 @@ public sealed partial class TeklaModelService
         var result = new List<TSD.Drawing>();
         query = query ?? new DrawingQuery();
         var active = TryGetActiveDrawing(handler);
+        var cap = NormalizeLimit(limit, DrawingBatchLimit);
+        if (cap == 0) return result;
+        if (query.ActiveOnly)
+        {
+            if (active != null && MatchesDrawing(MapDrawing(active, active), query))
+                result.Add(active);
+            return result;
+        }
         var enumerator = query.SelectedOnly
             ? handler.GetDrawingSelector().GetSelected()
             : handler.GetDrawings();
-        var cap = NormalizeLimit(limit, DrawingBatchLimit);
-        if (cap == 0) return result;
         while (enumerator.MoveNext())
         {
             var drawing = enumerator.Current;
@@ -926,7 +997,11 @@ public sealed partial class TeklaModelService
         return exactMark.Count == 1 ? exactMark[0] : null;
     }
 
-    private static DrawingInfo MapDrawing(TSD.Drawing drawing, TSD.Drawing? active)
+    private static DrawingInfo MapDrawing(
+        TSD.Drawing drawing,
+        TSD.Drawing? active,
+        IReadOnlyList<string>? udaNames = null,
+        bool includeMissingUdas = false)
     {
         var identifier = GetDrawingIdentifier(drawing);
         var info = new DrawingInfo
@@ -975,7 +1050,122 @@ public sealed partial class TeklaModelService
         try { info.PlotFileName = drawing.GetPlotFileName(false) ?? ""; }
         catch { }
         info.Key = BuildDrawingKey(info);
+        if (udaNames != null && udaNames.Count > 0)
+            info.Udas = ReadDrawingUdas(drawing, udaNames, includeMissingUdas);
         return info;
+    }
+
+    private static Dictionary<string, string> ReadDrawingUdas(
+        TSD.Drawing drawing,
+        IReadOnlyList<string> udaNames,
+        bool includeMissing = false)
+    {
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var rawName in udaNames)
+        {
+            var name = (rawName ?? "").Trim();
+            if (name.Length == 0 || result.ContainsKey(name)) continue;
+            try
+            {
+                if (TryGetDrawingUserProperty(drawing, name, out var value))
+                    result[name] = value;
+                else if (includeMissing)
+                    result[name] = "";
+            }
+            catch (Exception ex) when (!ConnectionErrors.IsTeklaConnectionFailure(ex))
+            {
+                if (includeMissing) result[name] = "";
+            }
+        }
+        return result;
+    }
+
+    private static bool TryGetDrawingUserProperty(
+        TSD.DatabaseObject obj,
+        string udaName,
+        out string value)
+    {
+        var found = UdaValues.TryRead(
+            UdaKindOf(udaName),
+            new TeklaDrawingUdaGetters(obj, udaName),
+            out value,
+            out var learned);
+        UdaKinds.Learn(udaName, learned);
+        return found;
+    }
+
+    private static void ApplyDrawingUdaUpdates(
+        TSD.Drawing drawing,
+        IReadOnlyDictionary<string, string> updates)
+    {
+        foreach (var kv in updates)
+        {
+            var key = (kv.Key ?? "").Trim();
+            if (key.Length == 0) continue;
+            if (!UdaValues.TryConvertForWrite(UdaKindOf(key), key, kv.Value, out var typed, out var error))
+                throw new InvalidOperationException(error ?? ("Invalid value for drawing UDA '" + key + "'."));
+
+            bool ok;
+            switch (typed)
+            {
+                case int intVal: ok = drawing.SetUserProperty(key, intVal); break;
+                case double doubleVal: ok = drawing.SetUserProperty(key, doubleVal); break;
+                default: ok = drawing.SetUserProperty(key, (string)typed); break;
+            }
+            if (!ok)
+                throw new InvalidOperationException("Tekla rejected SetUserProperty for drawing UDA '" + key + "'.");
+        }
+    }
+
+    private sealed class TeklaDrawingUdaGetters : IUdaGetters
+    {
+        private readonly TSD.DatabaseObject _obj;
+        private readonly string _name;
+
+        public TeklaDrawingUdaGetters(TSD.DatabaseObject obj, string name)
+        {
+            _obj = obj;
+            _name = name;
+        }
+
+        public bool TryGetString(out string value)
+        {
+            value = "";
+            var ok = _obj.GetUserProperty(_name, ref value);
+            value ??= "";
+            return ok;
+        }
+
+        public bool TryGetInteger(out int value)
+        {
+            value = 0;
+            return _obj.GetUserProperty(_name, ref value);
+        }
+
+        public bool TryGetDouble(out double value)
+        {
+            value = 0;
+            return _obj.GetUserProperty(_name, ref value);
+        }
+
+        public UdaValueKind ReadStoredKind()
+        {
+            var names = new List<string> { _name };
+            try
+            {
+                if (_obj.GetIntegerUserProperties(names, out var ints) && ints != null && ints.ContainsKey(_name))
+                    return UdaValueKind.Integer;
+                if (_obj.GetDoubleUserProperties(names, out var doubles) && doubles != null && doubles.ContainsKey(_name))
+                    return UdaValueKind.Double;
+                if (_obj.GetStringUserProperties(names, out var strings) && strings != null && strings.ContainsKey(_name))
+                    return UdaValueKind.String;
+            }
+            catch (Exception ex) when (!ConnectionErrors.IsTeklaConnectionFailure(ex))
+            {
+                // Fall through to Unknown.
+            }
+            return UdaValueKind.Unknown;
+        }
     }
 
     private static TS.Identifier GetDrawingIdentifier(TSD.DatabaseObject drawing)
@@ -1011,9 +1201,14 @@ public sealed partial class TeklaModelService
 
     private static bool MatchesDrawing(DrawingInfo info, DrawingQuery query)
     {
-        if (query.KeyIn != null && query.KeyIn.Count > 0 &&
-            !query.KeyIn.Any(k => string.Equals(k, info.Key, StringComparison.OrdinalIgnoreCase)))
-            return false;
+        if (query.ActiveOnly && !info.IsActive) return false;
+        if (query.KeyIn != null && query.KeyIn.Count > 0)
+        {
+            var validKeys = query.KeyIn.Where(k => !string.IsNullOrWhiteSpace(k)).ToList();
+            if (validKeys.Count == 0) return false;
+            if (!validKeys.Any(k => string.Equals(k, info.Key, StringComparison.OrdinalIgnoreCase)))
+                return false;
+        }
         if (!string.IsNullOrWhiteSpace(query.Type) &&
             !DrawingTypeMatches(info.Type, query.Type!)) return false;
         if (!ContainsIgnoreCase(info.Mark, query.MarkContains)) return false;

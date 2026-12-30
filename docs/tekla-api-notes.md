@@ -854,11 +854,133 @@ and the net48 server built against NuGet 2026.0.3.
     inserted 117 children; GA drawing mark `contentText` update read back immediately as `NEW_MK`;
     `tekla_get_drawing_model_objects` resolved all 3 model GUIDs after save; `TEKLA_MCP_READ_ONLY=1`
     on the live `net48` server served 50 tools with `serverReadOnly=true` and blocked writes.
+- Verified in `v0.9.2` on 2026-12-29 on Tekla 2026 (`playground.db1`, `net48` build against NuGet
+  `2026.0.3`, cleaned back to the 24-object, 0-drawing baseline):
+  - **Model database fingerprint (#48 §11):** `tekla_get_connection_info` populated
+    `modelLastSavedUtc` (`2026-11-24T07:21:52Z`), `modelDbSizeBytes` (`42834`) and
+    `modelFingerprint` (`42834:639311017125903895`).
+  - **Position overrides & global work plane (#54 items 3 & 5):** `tekla_create_column`
+    (`rotation='TOP'`, `rotationOffset=45`, `plane='MIDDLE'`, `depth='MIDDLE'`) and
+    `tekla_create_plate` (`depth='FRONT'`, `depthOffset=10` → `minZ=10`, `maxZ=30`, `centerZ=20`)
+    committed; `endX=6000` matched consistently across `tekla_get_object_by_guid`,
+    `tekla_select_objects`, `tekla_modify_part(apply=false)` and `tekla_delete_objects(apply=false)`.
+  - **Numbering-audit export fields & `ReferenceModel` pre-filter (#25 §2 & §3):**
+    `tekla_export_parts_file` populated `partPos` (`P-0(?)`), `partPrefix` (`P`),
+    `partStartNumber` (`1`), `assemblyPrefix` (`A`), `assemblyStartNumber` (`1`), `phase` (`1`),
+    `ownerAssemblyGuid`, `ownerAssemblyId` and `mainPartGuid` (`parentAssemblyGuid` was `null` in
+    the flat assembly). `tekla_find_objects(type='ReferenceModel')` succeeded cleanly (`[]`).
+  - **Strict selector validation & coverage (#58):** refused `tekla_delete_drawings(keyIn=';')`,
+    `tekla_modify_drawing_objects(objectIds='12002:typo')` and
+    `tekla_delete_drawing_objects(types=';')`; `tekla_find_drawing_issues(limit=1)` returned
+    `limit=1`, `checkedCount=1`, `truncated=false`.
+  - **Drawing UDAs (#59):** `Drawing.GetUserProperty`/`SetUserProperty` + `Modify()` +
+    `CommitChanges()` succeeded on both closed and active drawings (preview, apply, read-back via
+    `tekla_list_drawings(udaNames=...)` and `tekla_get_active_drawing(udaNames=...)`, clearing a
+    string UDA, and `activeOnly=true` with `saved=false`).
+  - **Drawing marks & selection enumeration (#56):** `Mark` (`LeaderLinePlacing`), `LevelMark`
+    (`InclinedLeaderLine`) and `Text` created, modified (`MCP_MARK_MOD`), listed (all 11 objects,
+    no `SerializationException`), selected (5), read back via `tekla_get_selected_drawing_objects`
+    (5) and deleted (5).
 
 ## Live validation still pending
 
 The following checks require additional Tekla environments or test models. See the tables
 above and [the backlog](backlog.md) for version-specific coverage.
+
+**New in v0.9.2**
+
+- **`tekla_capture_view` `activate=true` (`ViewHandler.SetActiveView`/`GetActiveView` via
+  reflection), `ids` and `externalGuids`:** unit-tested and compiled across 2021–2026, not yet
+  run interactively against a live Tekla window (the automated shell had `MainWindowHandle=0`).
+- **Non-empty `ReferenceModel` metadata and nested `parentAssemblyGuid`:** `playground` had 0
+  reference models and no nested assemblies.
+- **Tekla 2021–2025 live runs** for `v0.9.2` changes (only Tekla 2026 was requested/tested).
+
+## Issue #60 Tekla 2021 Field Notes & v0.10.0 `Operation.CopyObject` Gate
+
+Verified field observations reported from a ~232 MB multi-user Tekla 2021 (CP1251) session (#60):
+
+- **`TSD.Text` quirks (Tekla 2021):** forward slash `/` triggers stacked-fraction rendering
+  (`+/-40`, `t8/t6`, `A/B`); long lines (~95–100+ chars) or strings >~1000 chars silently clip or
+  corrupt at the right edge; `Text.Modify()` / `MoveObjectRelative()` can leave stale GDI
+  dirty-rectangle artifacts visible in `tekla_capture_drawing` until manual redraw (`Ctrl+R`).
+- **`.vi` / `.vi.filter` authoring (Tekla 2021, relevant to #29):** nested parentheses
+  `(A && B) || (C && D)` are misparsed (`||` acts as `&&`) — use flat expressions
+  (`PHASE == 10 && (A || B || C)`); automatic bolt marks on GA views require `vsm.create 0` and
+  `vsm.in_all_views 1`; `.vi` files use CP1251 + CRLF overall, while Cyrillic inside embedded
+  `ContentString* "<?xml ... encoding=\"UTF-8\" ...>"` stays raw UTF-8 bytes.
+- **Unfiltered `view.GetObjects()` (Tekla 2021):** enumerating `PickerInput` throws
+  `SerializationException` in addition to `DetailMark` — always enumerate with typed
+  `view.GetObjects(new[] { typeof(...) })`.
+
+**`Operation.CopyObject` live gate (Tekla 2026, `playground.db1`, 2026-12-29) — `tekla_copy_objects` rejected (#48 §1):**
+
+- Starting from 24 objects, inserting 1 beam + 1 contour plate + 1 `BoltArray` + 1 shop `Weld`
+  brought the model to 35 objects.
+- Calling `Operation.CopyObject(part, vector)` on the **parts alone** increased the count by +13
+  (`35 → 48`) and **automatically duplicated both the bolt group and the weld** onto the copied
+  parts (`bTBolts=1`, `bTWelds=1`).
+- Also calling `Operation.CopyObject` explicitly on the bolt group and weld created **2×
+  duplicates** (`48 → 52` on translation, `52 → 69` on 90° rotation with `bRBolts=2`, `bRWelds=2`).
+- Deleting the copied parts, bolts, and welds left **4 orphan `ControlPoint` objects** with empty
+  GUIDs (`00000000-...`, IDs from the `BoltArray` positions), requiring explicit cleanup to return
+  from 28 back to 24 objects.
+- Decision: **do not ship `tekla_copy_objects`** until a hack-free copy strategy is proven.
+
+**`v0.10.0` live verification notes (Tekla 2026, `playground.db1`, 2026-12-29):**
+
+- **IFC4 Open API (`tekla_export_ifc`):** verified via `Tekla.Structures.Model.xml` and live run:
+  the trailing string parameter on both 8-param (`CreateIFC4ExportFromAll` /
+  `CreateIFC4ExportFromSelected`) and 10-param (`CreateIFC4ExportFromSelectedAndTheirAssemblies`)
+  overloads is `basePointGuid` (not `settingsFile`); on the 10-param overload,
+  `attributesOverridesFileNames` precedes `propertySets`; `IFCExportFlags.IsAssembliesEnabled` is
+  deprecated in Tekla 2026 in favor of `IncludeAssemblyHierarchy` (we set both reflectively). Passing
+  `"__Name__"` / `"ByObjectClass"` and a full `.ifc` path wrote the exact file (`10245` bytes, no
+  double `.ifc`, SHA-256 verified, `ModelHandler.IsModelSaved()` reported `modelHasUnsavedChanges=true`).
+- **`new TSD.Mark.MarkAttributes(related, file)`:** on Tekla 2026, passing a nonexistent attribute
+  filename (`no_such_mark_attr_xyz`) does **not** throw — it returns empty `Content`, which silently
+  wiped existing mark content (`isEmptyMark=true`). `TeklaDrawingContentService` now refuses an
+  empty `rebuilt.Content` before assigning `mark.Attributes` (verified live: throws and preserves
+  the existing mark).
+- **`ModelObject.SetPhase(new Phase(n))`:** returns `false` when phase `n` does not exist in
+  `Model.GetPhases()` (e.g. `playground.db1` ships with only `1:Phase 1`). Error messages in
+  `CreateParts` and `ModifyParts` now note that only existing phases can be assigned.
+- **Confirmed accuracies on Tekla 2026:** fixed anchored `TSD.Text` (`middle_left`, `GOST type A
+  Tekla`, `3.5 mm`) landed at `boundingMin.x = 40.04` for target `40.0` (`0.04 mm` delta);
+  `TransformDrawingPoints` round-trips (`model↔view`, `view↔sheet`) had `0 mm` error;
+  `ModifyBoltGroup` cleared `[100, 100]` to `[350]` with no trailing stale spacing;
+  `GetDrawingViewBom` returned both parts (`372.051 kg`, phases `10`/`20`), `2` bolts and `2` welds.
+  `tekla_create_drawing_table` (`16` objects), multiline/symbol/font-preserving `Mark` edits,
+  `MarkAttributes(related, "standard")` load, and direct `SectionMark` `markName` rename all passed.
+
+**`v0.10.0` Wave 2 live verification notes (Tekla 2026, `playground.db1`, 2026-12-30):**
+
+- **`RebarMesh.Insert()` managed validation (`RebarMeshParametersCheck`):** inspecting IL in
+  Tekla 2026's `Tekla.Structures.Model.dll` showed `CatalogName == ""` is explicitly rejected with
+  `ArgumentException: RebarMesh is not valid for insert, required info missing`. Defaulting an empty
+  `CatalogName` to `"CUSTOM"` (and initializing `StartHook`/`EndHook`, `OnPlaneOffsets`, and non-zero
+  `Length`/`Width` for `RECTANGULAR_MESH`) fixed insertion (`8/8`, `2750 mm`, `3.002 kg`). Client-side
+  validation runs before `progress.BeginWrite()` so missing fields report `not_written` instead of
+  `unknown`.
+- **`RebarGroup` report properties on Tekla 2026:** `LENGTH_TOTAL` returned `false`; `LENGTH`
+  returns per-bar length (`1162.058 mm`). `MapRebar` now falls back to `LENGTH * NUMBER` when
+  `LENGTH_TOTAL` is unavailable or `<= 0` (`18592.9 mm` for 16 stirrups) and `WEIGHT` when
+  `WEIGHT_TOTAL` is unavailable or `<= 0`. With `Grade="A500C"` (absent from `playground.db1`'s
+  catalog) `WEIGHT_TOTAL` was `0`; with `Grade="Undefined"`, Tekla returned `11.472 kg` for the
+  stirrup group and `3.002 kg` for the mesh (`21.343 m`, `14.474 kg` combined in
+  `tekla_rebar_schedule`).
+- **`.vi` / `.vi.filter` / `.vi.npfilter` live round-trip (#29):** writing all three files to
+  `<model>\attributes\`, reading back via `tekla_get_view_attributes`, loading onto a live GA view
+  via `tekla_modify_drawing_view`, and rejecting a subsequent overwrite of the loaded name (prompting
+  `_v2`) all passed on Tekla 2026. Files preserve CP1251 outer encoding and raw UTF-8 XML in
+  `*ContentString*`.
+- **Organizer XML interop (#24 Stage 1):** tested directly on copies of Tekla 2026's shipped
+  `default.propertytemplate` (`15` columns) and GOST `.category` (`58` categories) XML files;
+  `tekla_analyze_organizer_scope` matched `2` live parts and stamped the `.db1` fingerprint.
+- **2021-vs-2026 API differences handled via reflection:** `ReferenceModel.Title`,
+  `ReferenceModel.ActiveFilePath`, `ReferenceModel.BasePointGuid`, `ReferenceModel.Rotation`
+  (obsolete CS0618 in 2026), and `BasePoint.IsLocked` (missing in 2021). `ReferenceModel.Revision.Time`
+  is `DateTime` (formatted as ISO-8601 `"O"`).
 
 - Tekla 2022, 2024 and 2025 still need local runtime verification. Restart recovery for Tekla
   2024–2026 also remains open. Issue #15 provides field evidence for 2025.
